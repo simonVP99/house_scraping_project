@@ -335,7 +335,22 @@ export interface DealItem {
   cumulative_price_cut_pct?: number | null;
   timeline_first_seen?: string | null;
   agency_switches?: number;
+  // Issue #32 — calibrated clearing/price-cut probability & buyer urgency tier
+  p_under_option_30d?: number | null;
+  p_price_cut_60d?: number | null;
+  urgency_tier?: "move_fast" | "normal_pace" | "negotiation_room" | string | null;
+  urgency_label?: string | null;
+  estimated_clearing_window?: string | null;
   source: "live" | "corpus_recent" | string;
+}
+
+export interface ClearingSignal {
+  tier: "move_fast" | "normal_pace" | "negotiation_room" | string;
+  label: string;
+  explanation: string;
+  estimated_clearing_window: string;
+  p_under_option_30d: number;
+  p_price_cut_60d: number;
 }
 
 export interface DataCaveat {
@@ -506,6 +521,7 @@ export interface PropertyDossier {
     } | null;
   };
   caveats?: DataCaveat[];
+  clearing?: ClearingSignal | null;
   regime: {
     code: string;
     label: string;

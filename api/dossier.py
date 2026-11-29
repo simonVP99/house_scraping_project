@@ -409,6 +409,33 @@ class PropertyDossierService:
             is_public_sale=_clean_bool(latest.get("is_public_sale")),
         )
 
+        # Issue #32 — Separate survival/clearing probability & urgency signal
+        clearing_signal = None
+        try:
+            from api.clearing import get_clearing_service
+            dom_est = _clean_int(oof.get("listing_duration_days"))
+            if parcel_timeline and parcel_timeline.get("total_span_days") is not None:
+                tl_span = int(parcel_timeline["total_span_days"])
+                if dom_est is None or tl_span > dom_est:
+                    dom_est = tl_span
+            clearing_signal = get_clearing_service().score_one({
+                "delta_pct": delta_pct,
+                "price": asking_eur,
+                "pred_mm_eur": pred_mm,
+                "livable_area": area,
+                "bedrooms": _clean_int(_pick("number_of_bedrooms")),
+                "property_type": _clean(oof.get("property_type_label")) or _clean(latest.get("property_type")),
+                "energy_label": _clean(_pick("energy_label")),
+                "building_condition": _clean(_pick("building_condition")),
+                "neighbourhood": nbh_key or nbh_display,
+                "jepa_dz_quality": jepa_dz,
+                "has_garden": _clean_bool(_pick("has_garden")),
+                "has_terrace": _clean_bool(_pick("has_terrace")),
+                "dom_days": dom_est,
+            })
+        except Exception:
+            clearing_signal = None
+
         # Parking summary
         p_in = _clean_int(_pick("parking_indoor", "indoor_parking_count"))
         p_out = _clean_int(_pick("parking_outdoor", "outdoor_parking_count"))
@@ -462,6 +489,7 @@ class PropertyDossierService:
                 "detail": jepa_detail,
             },
             "caveats": caveats,
+            "clearing": clearing_signal,
             "regime": regime_info,
             "availability": {
                 "status": avail_status,

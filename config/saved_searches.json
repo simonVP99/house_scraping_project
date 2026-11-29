@@ -1,0 +1,42 @@
+{
+  "searches": [
+    {
+      "name": "Ghent Family House — Below 80% Fair Band",
+      "enabled": true,
+      "property_types": ["HOUSE"],
+      "neighbourhoods": [],
+      "max_asking_eur": 550000,
+      "min_asking_eur": 180000,
+      "min_bedrooms": 3,
+      "min_area_sqm": 110,
+      "min_epc": "D",
+      "min_delta_pct": 12.0,
+      "below_band_only": true,
+      "require_oof": false,
+      "seller_classes": [],
+      "include_price_cuts": true
+    },
+    {
+      "name": "Ghent FSBO (Private Sellers) — Undervalued",
+      "enabled": true,
+      "property_types": ["HOUSE", "APARTMENT"],
+      "neighbourhoods": [],
+      "max_asking_eur": 650000,
+      "min_asking_eur": 150000,
+      "min_bedrooms": 2,
+      "min_area_sqm": 75,
+      "min_epc": null,
+      "min_delta_pct": 10.0,
+      "below_band_only": false,
+      "require_oof": false,
+      "seller_classes": ["private"],
+      "include_price_cuts": true
+    }
+  ],
+  "notifications": {
+    "macos_notification": true,
+    "telegram_enabled": true,
+    "webhook_enabled": true,
+    "max_items_per_digest": 12
+  }
+}

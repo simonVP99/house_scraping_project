@@ -3,10 +3,12 @@ import {
   Building2,
   Calendar,
   CheckCircle2,
+  Download,
   ExternalLink,
   FileText,
   Leaf,
   MapPin,
+  Printer,
   Radio,
   Scale,
   ShieldCheck,
@@ -15,6 +17,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { usePropertyDossier } from "../hooks/useInsights";
+import { exportComparablesCsv } from "../lib/csv";
 import type { DealItem, LiveCheckResult, PropertyDossier } from "../types/insights";
 import {
   formatCondition,
@@ -153,6 +156,29 @@ function DossierBody({
             <Radio className={`w-3.5 h-3.5 mr-1.5 ${checking ? "animate-pulse text-primary" : ""}`} />
             {checking ? "Checking Immoweb..." : "Check Live Status"}
           </Button>
+          {dossier.comparables && dossier.comparables.properties.length > 0 && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() =>
+                exportComparablesCsv(dossier.comparables!.properties, `dossier-${dossier.property_id}`)
+              }
+              className="h-8 text-xs"
+            >
+              <Download className="w-3.5 h-3.5 mr-1.5" />
+              Comps CSV
+            </Button>
+          )}
+          <a
+            href={`/print/dossier/${dossier.property_id}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md border border-border bg-card text-foreground text-xs font-medium hover:bg-muted transition-colors"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            PDF Dossier
+          </a>
           <a
             href={dossier.url}
             target="_blank"
@@ -164,6 +190,44 @@ function DossierBody({
           </a>
         </div>
       </div>
+
+      {/* Issue #32 — Market Clearing & Negotiation-Room Signal */}
+      {dossier.clearing && (
+        <div
+          className={`rounded-lg px-3.5 py-2.5 text-xs flex flex-wrap items-center justify-between gap-3 border ${
+            dossier.clearing.tier === "move_fast"
+              ? "bg-positive/10 border-positive/30 text-foreground"
+              : dossier.clearing.tier === "negotiation_room"
+                ? "bg-warning/10 border-warning/35 text-foreground"
+                : "bg-card border-border text-foreground"
+          }`}
+        >
+          <div className="space-y-0.5 min-w-0">
+            <span
+              className={`font-semibold uppercase tracking-wider text-[10px] ${
+                dossier.clearing.tier === "move_fast"
+                  ? "text-positive"
+                  : dossier.clearing.tier === "negotiation_room"
+                    ? "text-warning"
+                    : "text-primary"
+              }`}
+            >
+              {dossier.clearing.label} · Est. pace {dossier.clearing.estimated_clearing_window}
+            </span>
+            <p className="text-muted-foreground">{dossier.clearing.explanation}</p>
+          </div>
+          <div className="flex items-center gap-4 tabular-nums shrink-0">
+            <div className="text-right">
+              <span className="text-[10px] uppercase tracking-wider text-muted-foreground block">30d Option</span>
+              <span className="font-semibold text-foreground">{Math.round(dossier.clearing.p_under_option_30d * 100)}%</span>
+            </div>
+            <div className="text-right">
+              <span className="text-[10px] uppercase tracking-wider text-muted-foreground block">60d Price Cut</span>
+              <span className="font-semibold text-foreground">{Math.round(dossier.clearing.p_price_cut_60d * 100)}%</span>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Live Check Banner */}
       {liveCheck && (

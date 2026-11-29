@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Download,
   ExternalLink,
   RefreshCw,
   RotateCcw,
@@ -29,6 +30,7 @@ import { sortGlyph } from "../hooks/useTableSort";
 import { api } from "../services/api";
 import DealDossierPanel from "../components/DealDossierPanel";
 import CompareModal from "../components/CompareModal";
+import { exportDealsCsv } from "../lib/csv";
 import type { DealItem, DealsQuery, LiveCheckResult } from "../types/insights";
 import {
   formatCondition,
@@ -350,6 +352,17 @@ export default function DealsPage() {
                   ? `Full local corpus · through ${data.date_used ?? "latest"}`
                   : `Local corpus (90d) · through ${data.date_used ?? "latest"}`}
             </span>
+          )}
+          {deals.length > 0 && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => exportDealsCsv(deals, data?.date_used)}
+              className="gap-1.5"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Export CSV ({deals.length})
+            </Button>
           )}
           <Button
             variant="outline"
@@ -932,6 +945,22 @@ export default function DealsPage() {
                             <span className="text-sm font-medium text-foreground">
                               {d.neighbourhood || d.address}
                             </span>
+                            {d.urgency_tier === "move_fast" && (
+                              <span
+                                title={`Move fast · ~${Math.round((d.p_under_option_30d ?? 0) * 100)}% 30d under-option chance, ~${Math.round((d.p_price_cut_60d ?? 0) * 100)}% 60d cut chance (est. ${d.estimated_clearing_window ?? "< 2-3 weeks"})`}
+                                className="text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded bg-positive/12 text-positive border border-positive/30"
+                              >
+                                Move fast
+                              </span>
+                            )}
+                            {d.urgency_tier === "negotiation_room" && (
+                              <span
+                                title={`Negotiation room likely · ~${Math.round((d.p_price_cut_60d ?? 0) * 100)}% 60d price-cut chance, ~${Math.round((d.p_under_option_30d ?? 0) * 100)}% 30d under-option chance`}
+                                className="text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded bg-warning/12 text-warning border border-warning/35"
+                              >
+                                Negotiable
+                              </span>
+                            )}
                             {d.seller_class === "private" && (
                               <span
                                 title="Private seller (FSBO — Te koop door de eigenaar, no agency commission)"

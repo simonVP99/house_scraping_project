@@ -167,10 +167,21 @@ HEAVY_INFERENCE_SEMAPHORE = threading.BoundedSemaphore(
 )
 
 
-def apply_security_headers(response: Response) -> Response:
-    """Attach baseline security headers without breaking Leaflet tiles or Immoweb photo thumbnails."""
+def apply_security_headers(response: Response, path: str | None = None) -> Response:
+    """Attach baseline security headers without breaking Leaflet tiles or Immoweb photo thumbnails.
+
+    The embeddable `/widget` route (Issue #33 Phase 2) intentionally omits `X-Frame-Options: DENY`
+    and sets a permissive `frame-ancestors *` CSP so it can be embedded via `<iframe>` while every
+    other route remains strictly clickjacking-protected (`X-Frame-Options: DENY` + `frame-ancestors 'none'`).
+    """
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
-    response.headers.setdefault("X-Frame-Options", "DENY")
+    p = (path or "").strip()
+    if p == "/widget" or p.startswith("/widget/"):
+        response.headers.pop("X-Frame-Options", None)
+        response.headers.setdefault("Content-Security-Policy", "frame-ancestors *")
+    else:
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Content-Security-Policy", "frame-ancestors 'none'")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
     return response

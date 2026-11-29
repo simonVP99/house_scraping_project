@@ -134,6 +134,9 @@ print('Refreshed live listings cache:', res)
 echo "[2b/4] Rebuilding cross-listing parcel relist timelines (outputs/dataset/parcel_timelines.parquet)..."
 PYTHONPATH="$PROJECT_DIR:$PROJECT_DIR/src" "$PROJECT_DIR/.venv-api/bin/python" -u src/build_relist_timelines.py || echo "  WARNING: parcel timeline rebuild failed; keeping previous parquet."
 
+echo "[2c/4] Evaluating saved-search deal alerts (config/saved_searches.json)..."
+PYTHONPATH="$PROJECT_DIR:$PROJECT_DIR/src" "$PROJECT_DIR/.venv-api/bin/python" -u scripts/deal_alerts.py || echo "  WARNING: deal_alerts evaluation failed; continuing refresh."
+
 echo "[3/4] Notifying local API (if up at $API_URL)..."
 if curl -sf "${API_URL}/api/health" >/dev/null 2>&1; then
   curl -sf -X POST "${API_URL}/api/listings/refresh" && echo ""

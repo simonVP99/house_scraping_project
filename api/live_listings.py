@@ -930,6 +930,42 @@ class LiveListingsService:
         df["timeline_first_seen"] = tl_first_seen_list
         df["agency_switches"] = agency_switches_list
 
+        # Issue #32 — Separate survival/clearing probabilities + buyer urgency badge
+        try:
+            from api.clearing import classify_urgency_tier, get_clearing_service
+            clearing_svc = get_clearing_service()
+            clearing_preds = clearing_svc.score_frame(df)
+        except Exception:
+            clearing_preds = None
+            classify_urgency_tier = None  # type: ignore[assignment]
+
+        if clearing_preds is not None and len(clearing_preds) == len(df) and classify_urgency_tier is not None:
+            p_opt_col = clearing_preds["p_under_option_30d"].to_numpy()
+            p_cut_col = clearing_preds["p_price_cut_60d"].to_numpy()
+            deltas_arr = pd.to_numeric(df["delta_pct"], errors="coerce").to_numpy()
+            tiers, labels, windows = [], [], []
+            for p_o, p_c, d_val, dom_v in zip(p_opt_col, p_cut_col, deltas_arr, dom_days_list):
+                info = classify_urgency_tier(
+                    float(p_o),
+                    float(p_c),
+                    delta_pct=None if (isinstance(d_val, float) and math.isnan(d_val)) else float(d_val),
+                    dom_days=dom_v,
+                )
+                tiers.append(info["tier"])
+                labels.append(info["label"])
+                windows.append(info["estimated_clearing_window"])
+            df["p_under_option_30d"] = [round(float(x), 4) for x in p_opt_col]
+            df["p_price_cut_60d"] = [round(float(x), 4) for x in p_cut_col]
+            df["urgency_tier"] = tiers
+            df["urgency_label"] = labels
+            df["estimated_clearing_window"] = windows
+        else:
+            df["p_under_option_30d"] = None
+            df["p_price_cut_60d"] = None
+            df["urgency_tier"] = None
+            df["urgency_label"] = None
+            df["estimated_clearing_window"] = None
+
         # Apply user filters
         def _norm(s):
             return str(s).lower().replace("_", " ").replace("-", " ").replace("–", " ").strip()

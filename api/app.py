@@ -67,7 +67,7 @@ def create_app(loader=None, pred_service=None, listings_service=None):
 
     @app.after_request
     def _security_headers(resp):
-        return apply_security_headers(resp)
+        return apply_security_headers(resp, path=request.path)
 
     def _rate_limit(bucket: str, limit: int, window_sec: float = 60.0):
         # Skip rate limiting during pytest / Flask test client unless explicitly enabled
@@ -250,6 +250,16 @@ def create_app(loader=None, pred_service=None, listings_service=None):
     @app.route("/api/predict/manual", methods=["POST"])
     def predict_manual():
         limited = _rate_limit("predict_manual", limit=30, window_sec=60.0)
+        if limited is not None:
+            return limited
+        form_data = request.get_json(silent=True)
+        result, status = prediction_service.predict_manual(form_data)
+        return jsonify(result), status
+
+    @app.route("/api/widget/predict", methods=["POST"])
+    def widget_predict():
+        """Tighter rate-limited valuation endpoint for the embeddable /widget iframe (Issue #33)."""
+        limited = _rate_limit("widget_predict", limit=12, window_sec=60.0)
         if limited is not None:
             return limited
         form_data = request.get_json(silent=True)

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Check, Share2, ExternalLink } from "lucide-react";
+import { Check, Download, Printer, Share2, ExternalLink } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import ConformalBandGauge from "./ConformalBandGauge";
 import Comparables from "./Comparables";
@@ -7,6 +7,7 @@ import FeatureContext from "./FeatureContext";
 import ShapWaterfall from "./ShapWaterfall";
 import WhatIfSimulator from "./WhatIfSimulator";
 import ValuationBreakdown from "./ValuationBreakdown";
+import { exportComparablesCsv } from "@/lib/csv";
 import type { PredictionResult } from "../types/prediction";
 import {
   formatEur,
@@ -178,6 +179,27 @@ export default function PredictionResultCard({
                 {copied ? <Check className="w-3 h-3 text-positive" /> : <Share2 className="w-3 h-3" />}
                 {copied ? "Link copied" : "Share"}
               </button>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="no-print inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded border border-border bg-card hover:bg-muted text-foreground transition-colors cursor-pointer"
+              >
+                <Printer className="w-3 h-3" /> Print / PDF
+              </button>
+              {data.comparables && data.comparables.properties.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    exportComparablesCsv(
+                      data.comparables!.properties,
+                      property.address || property.neighbourhood || "valuation",
+                    )
+                  }
+                  className="no-print inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded border border-border bg-card hover:bg-muted text-foreground transition-colors cursor-pointer"
+                >
+                  <Download className="w-3 h-3" /> Comps CSV
+                </button>
+              )}
               {property.url && (
                 <a
                   href={property.url}

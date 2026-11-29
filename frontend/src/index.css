@@ -134,3 +134,35 @@
 .animate-warm-pulse {
   animation: warmPulse 1.5s cubic-bezier(0.4, 0, 0.6, 1) infinite;
 }
+
+/* Issue #29 — Clean multi-page A4 print layout for PDF dossier export */
+@page {
+  size: A4 portrait;
+  margin: 12mm 14mm;
+}
+
+@media print {
+  html,
+  body {
+    background: #ffffff !important;
+    color: #1a1816 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  nav,
+  footer,
+  .no-print {
+    display: none !important;
+  }
+
+  .print-break-before {
+    break-before: page;
+    page-break-before: always;
+  }
+
+  .print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
