@@ -576,6 +576,7 @@ def build_row(data, property_id, date_str):
     price_data = data.get('price') or {}
     transaction_data = data.get('transaction') or {}
     sale_data = transaction_data.get('sale') or {}
+    rental_data = transaction_data.get('rental') or {}
     certificates_data = transaction_data.get('certificates') or {}
     publication_data = data.get('publication') or {}
     flags_data = data.get('flags') or {}
@@ -802,6 +803,15 @@ def build_row(data, property_id, date_str):
         'transaction_subtype': transaction_data.get('subtype'),
         'cadastral_income': sale_data.get('cadastralIncome'),
         'is_furnished': tri_state_bool(sale_data.get('isFurnished')),
+        # Rental listings carry their own block; `rental.isFurnished` is where a
+        # for-rent listing actually declares furnishing (sale.isFurnished is null).
+        'is_furnished_rental': tri_state_bool(rental_data.get('isFurnished')),
+        'monthly_rental_price': rental_data.get('monthlyRentalPrice'),
+        'monthly_rental_costs': rental_data.get('monthlyRentalCosts'),
+        'rental_excluding_charges': rental_data.get('amountExcludingChargesAmount'),
+        'rental_charges_included': tri_state_bool(rental_data.get('chargesIncluded')),
+        'rental_immediately_available': tri_state_bool(
+            rental_data.get('isImmediatelyAvailable')),
         'renovation_obligation': certificates_data.get('renovationObligation'),
 
         # ---- Demand signals ----

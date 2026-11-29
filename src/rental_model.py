@@ -89,6 +89,7 @@ FEATURE_COLS: tuple[str, ...] = (
     "log_terrace",
     "has_lift",
     "has_furnished",
+    "log_monthly_charges",
     "dist_from_center",
     "n_snapshots_log",
 )
@@ -223,6 +224,17 @@ def _num(df: pd.DataFrame, name: str, default: float,
     return out.astype(float)
 
 
+def _num_raw(df: pd.DataFrame, name: str,
+             lo: float | None = None, hi: float | None = None) -> pd.Series:
+    """Numeric series that KEEPS NaN, so callers can do their own imputation."""
+    out = pd.to_numeric(_s(df, name), errors="coerce").astype(float)
+    if lo is not None:
+        out = out.clip(lower=lo)
+    if hi is not None:
+        out = out.clip(upper=hi)
+    return out
+
+
 def _bool(df: pd.DataFrame, name: str) -> pd.Series:
     raw = _s(df, name)
     if raw.dtype == object:
@@ -256,8 +268,15 @@ def build_rent_features(df: pd.DataFrame) -> pd.DataFrame:
     n = len(df)
 
     out = pd.DataFrame(index=df.index)
-    area = _num(df, "livable_area", 85.0, 8, 1200)
-    out["log_area"] = np.log(area)
+    # Area is only ~72% populated on rental cards. A median-only fill would
+    # collapse every missing flat to the same price-per-m2 anchor, so estimate
+    # from the bedroom count (a strong, fully-populated signal) before falling
+    # back to the global median.
+    area_raw = _num_raw(df, "livable_area", 8, 1200)
+    beds_raw = _num_raw(df, "number_of_bedrooms", 0, 12)
+    bed_median = area_raw.groupby(beds_raw.clip(0, 6)).transform("median")
+    area = area_raw.fillna(bed_median).fillna(float(area_raw.median()) if area_raw.notna().any() else 85.0)
+    out["log_area"] = np.log(area.clip(8, 1200))
 
     apt = pd.Series(
         [is_apartment(t, s) for t, s in
@@ -287,13 +306,17 @@ def build_rent_features(df: pd.DataFrame) -> pd.DataFrame:
     out["log_terrace"] = np.log1p(_num(df, "terrace_surface", 0.0, 0, 1000) * has_terrace)
 
     out["has_lift"] = _bool(df, "has_lift").astype(float)
-    # Furnished rentals command a real premium; "furnished" may live in
-    # amenities or in the free-text title, so check both.
-    furn = _bool(df, "is_furnished")
+    # Furnished rentals command a real premium. The signal lives in the rental
+    # block (rental.isFurnished), not sale.isFurnished, plus occasionally the title.
+    furn = _bool(df, "is_furnished_rental") | _bool(df, "is_furnished")
     if "title" in df.columns:
         furn = furn | df["title"].astype(str).str.lower().str.contains(
-            "furnished|gemeubeld|meublé", regex=True, na=False)
+            "furnished|gemeubeld|meublé|meubil", regex=True, na=False)
     out["has_furnished"] = furn.astype(float)
+
+    # Monthly charges/syndicus are a pure rental-market signal: a tenant paying
+    # EUR250 of charges is effectively paying more for the unit.
+    out["log_monthly_charges"] = np.log1p(_num(df, "monthly_rental_costs", 0.0, 0, 5000))
 
     out["dist_from_center"] = _num(df, "dist_from_center", 25.0, 0, 300)
     out["n_snapshots_log"] = np.log1p(_num(df, "n_snapshots", 1.0, 0, 200))
