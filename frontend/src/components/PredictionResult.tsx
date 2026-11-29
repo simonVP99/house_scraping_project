@@ -11,6 +11,7 @@ import { exportComparablesCsv } from "@/lib/csv";
 import type { PredictionResult } from "../types/prediction";
 import {
   formatEur,
+  formatEurCompact,
   formatEurSigned,
   formatPctSigned,
   formatPsm,
@@ -213,6 +214,60 @@ export default function PredictionResultCard({
             </div>
           </div>
         </div>
+
+        {/* Issue #25: Rental AVM & investor yield */}
+        {prediction.rental?.yield && (
+          <div className="mt-4 pt-3.5 border-t border-border/70 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+            <div className="rounded-lg bg-muted/40 border border-border/70 px-3 py-2">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                Estimated Market Rent
+              </div>
+              <div className="text-base font-bold tabular-nums text-foreground mt-0.5">
+                {formatEur(prediction.rental.estimated_rent_eur)}
+                <span className="text-[11px] font-medium text-muted-foreground ml-1">/mo</span>
+              </div>
+              <div className="text-[10px] text-muted-foreground tabular-nums">
+                80% {formatEurCompact(prediction.rental.rent_low_eur)}–{formatEurCompact(prediction.rental.rent_high_eur)}
+                {prediction.rental.rent_per_sqm_eur != null && <> · €{prediction.rental.rent_per_sqm_eur}/m²</>}
+              </div>
+            </div>
+            <div className="rounded-lg bg-muted/40 border border-border/70 px-3 py-2">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                Gross / Net Yield
+              </div>
+              <div className="text-base font-bold tabular-nums mt-0.5">
+                <span
+                  className={
+                    prediction.rental.yield.gross_yield_pct >= 4
+                      ? "text-positive"
+                      : prediction.rental.yield.gross_yield_pct >= 3.5
+                        ? "text-warning"
+                        : "text-foreground"
+                  }
+                >
+                  {prediction.rental.yield.gross_yield_pct.toFixed(2)}%
+                </span>
+                <span className="text-[11px] font-medium text-muted-foreground ml-1">
+                  / {prediction.rental.yield.net_yield_pct.toFixed(2)}% net
+                </span>
+              </div>
+              <div className="text-[10px] text-muted-foreground tabular-nums">
+                {prediction.rental.yield.price_to_rent_ratio.toFixed(1)}× price-to-rent
+              </div>
+            </div>
+            <div className="rounded-lg bg-muted/40 border border-border/70 px-3 py-2">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                Annual Rent
+              </div>
+              <div className="text-base font-bold tabular-nums text-foreground mt-0.5">
+                {formatEur(prediction.rental.yield.annual_rent_eur)}
+              </div>
+              <div className="text-[10px] text-muted-foreground tabular-nums">
+                on {formatEurCompact(prediction.rental.yield.purchase_price_eur)} asking
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Issue #5: Gated tail-specialist adjustment notice (only in the tails) */}
         {prediction.tail_experts?.applied && (

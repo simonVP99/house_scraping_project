@@ -453,6 +453,35 @@ class PropertyDossierService:
         except Exception:
             closing_cal = None
 
+        # Issue #25 — Rental AVM & gross/net yield (separate artifact; absent -> None)
+        rental_snapshot = None
+        try:
+            from api.rental import get_rental_service
+            rent_svc = get_rental_service()
+            if rent_svc.is_available:
+                rental_snapshot = rent_svc.score_one({
+                    "property_type": ptype,
+                    "property_subtype": _clean(_pick("property_subtype")),
+                    "livable_area": _clean_int(_pick("livable_area")),
+                    "number_of_bedrooms": _clean_int(_pick("number_of_bedrooms")),
+                    "number_of_bathrooms": _clean_int(_pick("number_of_bathrooms")),
+                    "energy_label": _clean(_pick("energy_label")),
+                    "building_condition": _clean(_pick("building_condition")),
+                    "age": _clean_int(oof.get("age")),
+                    "property_size": _clean_int(_pick("property_size")),
+                    "has_garden": bool(_clean_bool(_pick("has_garden")) or False),
+                    "garden_surface": _clean_int(_pick("garden_surface")),
+                    "has_terrace": bool(_clean_bool(_pick("has_terrace")) or False),
+                    "terrace_surface": _clean_int(_pick("terrace_surface")),
+                    "has_lift": bool(_clean_bool(_pick("has_lift")) or False),
+                    "is_furnished": bool(_clean_bool(_pick("is_furnished")) or False),
+                    "dist_from_center": _clean_float(oof.get("dist_from_center"), 1),
+                    "n_snapshots": _clean_int(oof.get("n_snapshots")),
+                    "price": asking_eur if asking_eur else pred_mm,
+                })
+        except Exception:
+            rental_snapshot = None
+
         # Parking summary
         p_in = _clean_int(_pick("parking_indoor", "indoor_parking_count"))
         p_out = _clean_int(_pick("parking_outdoor", "outdoor_parking_count"))
@@ -508,6 +537,7 @@ class PropertyDossierService:
             "caveats": caveats,
             "clearing": clearing_signal,
             "closing_calibration": closing_cal,
+            "rental": rental_snapshot,
             "regime": regime_info,
             "availability": {
                 "status": avail_status,

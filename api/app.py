@@ -373,6 +373,7 @@ def create_app(loader=None, pred_service=None, listings_service=None):
             expired_only=_b("expired_only"),
             relisted_only=_b("relisted_only"),
             include_outliers=_b("include_outliers"),
+            min_yield_pct=_f("min_yield_pct"),
             limit=int(limit_raw) if limit_raw.isdigit() else 150,
         )
         return jsonify(payload)

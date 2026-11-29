@@ -111,6 +111,7 @@ export const api = {
     if (params?.available_only) qs.set("available_only", "true");
     if (params?.seller_type && params.seller_type !== "ALL") qs.set("seller_type", params.seller_type);
     if (params?.min_dom_days && params.min_dom_days > 0) qs.set("min_dom_days", String(params.min_dom_days));
+    if (params?.min_yield_pct && params.min_yield_pct > 0) qs.set("min_yield_pct", String(params.min_yield_pct));
     if (params?.expired_only) qs.set("expired_only", "true");
     if (params?.relisted_only) qs.set("relisted_only", "true");
     if (params?.include_outliers) qs.set("include_outliers", "true");

@@ -44,12 +44,18 @@ except Exception:  # pragma: no cover - API venv without bs4 only reads census l
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_CENSUS_PATH = os.path.join(BASE_DIR, "outputs", "market_census.jsonl.gz")
+DEFAULT_RENT_CENSUS_PATH = os.path.join(BASE_DIR, "outputs", "rent_census.jsonl.gz")
 
 _PRICE_RE = re.compile(r"(\d[\d,.\s]{2,})\s*€|€\s*(\d[\d,.\s]{2,})")
 _PAGE_NUM_RE = re.compile(r"page=(\d+)")
 
 
-def parse_search_cards(html: str) -> tuple[list[dict[str, Any]], int | None]:
+def parse_search_cards(
+    html: str,
+    *,
+    min_price: int = 10_000,
+    max_price: int = 50_000_000,
+) -> tuple[list[dict[str, Any]], int | None]:
     """Extract structured listing cards + total page count from an Immoweb search page.
 
     Returns
@@ -104,7 +110,7 @@ def parse_search_cards(html: str) -> tuple[list[dict[str, Any]], int | None]:
                 digits = re.sub(r"[^\d]", "", raw_num)
                 if digits:
                     val = int(digits)
-                    if 10_000 <= val <= 50_000_000:
+                    if min_price <= val <= max_price:
                         price_val = val
 
         flags = [

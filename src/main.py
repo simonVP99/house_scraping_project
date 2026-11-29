@@ -6,7 +6,12 @@ from parser import parse_data_folder_parallel, parse_snapshot_store
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_FOLDER = os.path.join(BASE_DIR, 'data')
+DATA_RENT_FOLDER = os.path.join(BASE_DIR, 'data_rent')
 OUTPUT_FILE = os.path.join(BASE_DIR, 'outputs/property_data_raw.csv')
+RENT_PARQUET_FILE = os.path.join(BASE_DIR, 'outputs/rent_data_full.parquet')
+RENT_CSV_FILE = os.path.join(BASE_DIR, 'outputs/rent_data_raw.csv')
+RENT_FAILURES_FILE = os.path.join(BASE_DIR, 'outputs/rent_parse_failures.csv')
+RENT_MANIFEST_FILE = os.path.join(BASE_DIR, 'outputs/rent_parse_manifest.json')
 FULL_PARQUET_FILE = os.path.join(BASE_DIR, 'outputs/property_data_full.parquet')
 FULL_CSV_FILE = os.path.join(BASE_DIR, 'outputs/property_data_full.csv')
 FAILURES_FILE = os.path.join(BASE_DIR, 'outputs/parse_failures.csv')
@@ -96,9 +101,16 @@ def main():
                         help='With --census, record search cards only without opening any listing pages.')
     parser.add_argument('--max-fetches', type=int, default=60,
                         help='With --census, cap individual listing page downloads per run (default 60).')
+    parser.add_argument('--transaction', choices=['for-sale', 'for-rent'], default='for-sale',
+                        help='Immoweb transaction type (default: for-sale; for-rent writes to data_rent/ & outputs/rent_census.jsonl.gz).')
     args = parser.parse_args()
 
     order_by = 'newest' if args.newest else args.order_by
+    is_rent = args.transaction == 'for-rent'
+    target_data_dir = DATA_RENT_FOLDER if is_rent else DATA_FOLDER
+    target_output = RENT_CSV_FILE if is_rent else OUTPUT_FILE
+    target_failures = RENT_FAILURES_FILE if is_rent else FAILURES_FILE
+    target_manifest = RENT_MANIFEST_FILE if is_rent else MANIFEST_FILE
 
     if not args.skip_scrape:
         if args.census:
@@ -108,6 +120,8 @@ def main():
                 order_by=order_by or 'newest',
                 fetch_changed=not args.census_only,
                 max_fetches=args.max_fetches,
+                transaction=args.transaction,
+                data_dir=target_data_dir,
             )
         else:
             from scraper import scrape_houses
@@ -116,48 +130,54 @@ def main():
                 order_by=order_by,
                 skip_recent_days=args.skip_recent_days,
                 stop_after_skipped_pages=args.stop_after_skipped_pages,
+                transaction=args.transaction,
+                data_dir=target_data_dir,
             )
     else:
         print('Skipping scrape stage.')
 
-    print('Start Parsing House Data')
+    print(f'Start Parsing {args.transaction} Data')
     start_time = time.time()
 
     if args.from_snapshots:
-        df, errors = parse_snapshot_store(DATA_FOLDER)
+        df, errors = parse_snapshot_store(target_data_dir)
         duration = time.time() - start_time
         print(f"Time taken to parse snapshot store: {duration:.2f} seconds")
-        os.makedirs(os.path.dirname(FULL_PARQUET_FILE), exist_ok=True)
-        df.write_parquet(FULL_PARQUET_FILE)
-        df.write_csv(FULL_CSV_FILE)
-        print(f"Snapshot extraction completed: {df.height} rows x {df.width} cols -> {FULL_PARQUET_FILE}")
+        out_pq = RENT_PARQUET_FILE if is_rent else FULL_PARQUET_FILE
+        out_csv = RENT_CSV_FILE if is_rent else FULL_CSV_FILE
+        os.makedirs(os.path.dirname(out_pq), exist_ok=True)
+        df.write_parquet(out_pq)
+        df.write_csv(out_csv)
+        print(f"Snapshot extraction completed: {df.height} rows x {df.width} cols -> {out_pq}")
         return
 
     # Default to incremental when a manifest already exists: re-reading 50GB of
     # HTML to pick up a few hundred new files is the single largest avoidable
     # cost in this pipeline.
     incremental = args.incremental or (
-        os.path.exists(MANIFEST_FILE) and not args.full_reparse)
+        os.path.exists(target_manifest) and not args.full_reparse)
 
     df = parse_data_folder_parallel(
-        DATA_FOLDER,
-        OUTPUT_FILE,
-        failures_file=FAILURES_FILE,
-        manifest_file=MANIFEST_FILE,
+        target_data_dir,
+        target_output,
+        failures_file=target_failures,
+        manifest_file=target_manifest,
         incremental=incremental,
     )
     duration = time.time() - start_time
     print(f"Time taken to parse data folder: {duration:.2f} seconds")
 
     if incremental:
-        merged = merge_with_previous(df, OUTPUT_FILE)
+        merged = merge_with_previous(df, target_output)
         if merged is None:
             return
         df = merged
 
-    os.makedirs(os.path.dirname(OUTPUT_FILE), exist_ok=True)
-    df.write_csv(OUTPUT_FILE)
-    print(f"Data extraction and saving completed: {df.height} rows -> {OUTPUT_FILE}")
+    os.makedirs(os.path.dirname(target_output), exist_ok=True)
+    df.write_csv(target_output)
+    if is_rent:
+        df.write_parquet(RENT_PARQUET_FILE)
+    print(f"Data extraction and saving completed: {df.height} rows -> {target_output}")
 
 
 if __name__ == "__main__":

@@ -16,6 +16,7 @@ except Exception:  # pragma: no cover - scraping venv only
 from snapshot_store import SnapshotStore
 from market_census import (
     DEFAULT_CENSUS_PATH,
+    DEFAULT_RENT_CENSUS_PATH,
     append_census_snapshot,
     diff_cards_against_history,
     load_census_history,
@@ -29,9 +30,11 @@ except Exception:  # pragma: no cover - optional dependency
 
 # --- Constants ---
 BASE_URL = "https://www.immoweb.be/en/search/house-and-apartment/for-sale/gent/9000?countries=BE&isNewlyBuilt=false&page="
+BASE_URL_RENT = "https://www.immoweb.be/en/search/house-and-apartment/for-rent/gent/9000?countries=BE&page="
 ORDER_BY_NEWEST_PARAM = "&orderBy=newest"
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(BASE_DIR, 'data')
+DATA_RENT_DIR = os.path.join(BASE_DIR, 'data_rent')
 _SNAPSHOT_STORE = SnapshotStore(DATA_DIR)
 _DATE_HTML_RE = re.compile(r'^full_source_(\d{8})\.html$', re.IGNORECASE)
 
@@ -216,9 +219,10 @@ def should_skip_recent(property_id, skip_recent_days=0, today=None, data_dir=DAT
     return (age_days <= skip_recent_days), age_days
 
 
-def build_search_url(page, order_by=None):
-    """Build Immoweb Ghent search URL with optional sort order (e.g. 'newest')."""
-    url = BASE_URL + str(page)
+def build_search_url(page, order_by=None, transaction="for-sale"):
+    """Build Immoweb Ghent search URL for ``for-sale`` or ``for-rent`` with optional sort."""
+    base = BASE_URL_RENT if str(transaction).strip().lower() in ("for-rent", "rent", "for_rent") else BASE_URL
+    url = base + str(page)
     if order_by:
         url += f"&orderBy={order_by}"
     return url
@@ -394,6 +398,8 @@ def scrape_houses(
     order_by=None,
     skip_recent_days=0,
     stop_after_skipped_pages=0,
+    transaction="for-sale",
+    data_dir=None,
 ):
     """
     Main scraping function with polite delays to avoid triggering bot detection.
@@ -416,6 +422,9 @@ def scrape_houses(
         When > 0 (useful with ``order_by='newest'``), stop paging early after this
         many consecutive search pages contain zero fresh listings to download.
     """
+    is_rent = str(transaction).strip().lower() in ("for-rent", "rent", "for_rent")
+    target_data_dir = data_dir or (DATA_RENT_DIR if is_rent else DATA_DIR)
+    os.makedirs(target_data_dir, exist_ok=True)
     driver = setup_driver()
     total_saved = 0
     total_skipped_recent = 0
@@ -425,9 +434,9 @@ def scrape_houses(
     try:
         page = start_page
         while page <= num_pages:
-            url = build_search_url(page, order_by=order_by)
+            url = build_search_url(page, order_by=order_by, transaction=transaction)
             sort_tag = f" [orderBy={order_by}]" if order_by else ""
-            print(f"\n--- Scraping search results page {page}/{num_pages}{sort_tag} ---")
+            print(f"\n--- Scraping {transaction} search results page {page}/{num_pages}{sort_tag} ---")
 
             try:
                 driver.get(url)
@@ -463,7 +472,9 @@ def scrape_houses(
                 for house_url in house_urls:
                     pid = extract_property_id_from_url(house_url)
                     if pid and skip_recent_days > 0:
-                        skip, age_days = should_skip_recent(pid, skip_recent_days=skip_recent_days)
+                        skip, age_days = should_skip_recent(
+                            pid, skip_recent_days=skip_recent_days, data_dir=target_data_dir
+                        )
                         if skip:
                             skipped_on_page += 1
                             total_skipped_recent += 1
@@ -487,7 +498,7 @@ def scrape_houses(
                     consecutive_all_skipped_pages = 0
 
                 for i, house_url in enumerate(to_fetch):
-                    success = save_house_data(driver, house_url)
+                    success = save_house_data(driver, house_url, data_dir=target_data_dir)
                     if success:
                         total_saved += 1
 
@@ -533,30 +544,24 @@ def run_market_census(
     fetch_changed=True,
     max_fetches=60,
     refresh_stale_days=0,
-    census_path=DEFAULT_CENSUS_PATH,
+    census_path=None,
+    transaction="for-sale",
+    data_dir=None,
 ):
     """Walk all Ghent search-result pages to capture full market lifecycle in ~4 min,
     then optionally open ONLY new / price-changed / status-changed property pages.
 
-    Parameters
-    ----------
-    max_pages : int
-        Upper safety bound on search pages (auto-detects exact total from page 1,
-        typically ~18 pages for ~1,050 active Ghent listings).
-    order_by : str | None
-        Immoweb sort order (default ``'newest'``).
-    fetch_changed : bool
-        When True, after completing the search-page census, download full HTML only
-        for listings that are brand new, had a price change, or flipped Under Option.
-    max_fetches : int
-        Cap on individual property page downloads per run so a single run stays
-        fast and polite (~5-10 min even after a week offline).
-    refresh_stale_days : int
-        Optional fallback: re-fetch HTML older than N days (0 = never re-fetch unchanged).
-    census_path : str
-        Output path for the append-only gzipped JSONL census log.
+    Supports ``transaction="for-sale"`` (default, ``outputs/market_census.jsonl.gz`` + ``data/``)
+    and ``transaction="for-rent"`` (``outputs/rent_census.jsonl.gz`` + ``data_rent/``).
     """
-    prev_history = load_census_history(census_path)
+    is_rent = str(transaction).strip().lower() in ("for-rent", "rent", "for_rent")
+    target_census_path = census_path or (DEFAULT_RENT_CENSUS_PATH if is_rent else DEFAULT_CENSUS_PATH)
+    target_data_dir = data_dir or (DATA_RENT_DIR if is_rent else DATA_DIR)
+    os.makedirs(target_data_dir, exist_ok=True)
+    min_card_price = 250 if is_rent else 10_000
+    max_card_price = 15_000 if is_rent else 50_000_000
+
+    prev_history = load_census_history(target_census_path)
     driver = setup_driver()
     all_cards = []
     seen_pids = set()
@@ -568,32 +573,38 @@ def run_market_census(
         page = 1
         target_pages = max_pages
         while page <= target_pages:
-            url = build_search_url(page, order_by=order_by)
-            print(f"\n[Census] Search page {page}/{target_pages} ({url})")
+            url = build_search_url(page, order_by=order_by, transaction=transaction)
+            print(f"\n[Census:{transaction}] Search page {page}/{target_pages} ({url})", flush=True)
             try:
                 driver.get(url)
                 time.sleep(random.uniform(7, 11))
                 html_content = driver.page_source
 
                 if "captcha-delivery" in html_content or len(html_content) < 2000:
-                    print(f"[Census] BLOCKED by DataDome CAPTCHA on page {page}.")
+                    print(f"[Census:{transaction}] BLOCKED by DataDome CAPTCHA on page {page}.", flush=True)
                     consecutive_failures += 1
                     if consecutive_failures >= 3:
-                        print("[Census] 3 consecutive blocks — stopping census.")
+                        print("[Census] 3 consecutive blocks — stopping census.", flush=True)
                         break
                     time.sleep(random.uniform(60, 90))
                     continue
 
-                cards, page_max = parse_search_cards(html_content)
+                cards, page_max = parse_search_cards(
+                    html_content, min_price=min_card_price, max_price=max_card_price
+                )
                 if not cards:
-                    print(f"[Census] No cards on page {page} — reached end of Ghent results.")
+                    print(f"[Census:{transaction}] No cards on page {page} — reached end of Ghent results.", flush=True)
                     break
 
                 consecutive_failures = 0
                 if page_max and detected_max_page is None:
                     detected_max_page = page_max
                     target_pages = min(max_pages, detected_max_page)
-                    print(f"[Census] Detected {detected_max_page} total Ghent pages (scanning up to {target_pages}).")
+                    print(
+                        f"[Census:{transaction}] Detected {detected_max_page} total Ghent pages "
+                        f"(scanning up to {target_pages}).",
+                        flush=True,
+                    )
 
                 added = 0
                 for c in cards:
@@ -607,62 +618,68 @@ def run_market_census(
                 n_np = sum(1 for c in cards if c["is_new_price"])
                 print(
                     f"  Parsed {len(cards)} cards (+{added} unique, total={len(all_cards)} | "
-                    f"under_option={n_opt}, new_price={n_np})"
+                    f"under_option={n_opt}, new_price={n_np})",
+                    flush=True,
                 )
 
                 page += 1
                 if page <= target_pages:
                     delay = random.uniform(8, 14)
-                    print(f"  Waiting {delay:.0f}s before next census page...")
+                    print(f"  Waiting {delay:.0f}s before next census page...", flush=True)
                     time.sleep(delay)
 
             except Exception as e:
-                print(f"[Census] Error on page {page}: {e}")
+                print(f"[Census:{transaction}] Error on page {page}: {e}", flush=True)
                 consecutive_failures += 1
                 if consecutive_failures >= 3:
-                    print("[Census] 3 consecutive errors — stopping.")
+                    print("[Census] 3 consecutive errors — stopping.", flush=True)
                     break
                 time.sleep(random.uniform(25, 45))
 
         if all_cards:
-            written = append_census_snapshot(all_cards, census_path=census_path)
-            print(f"\n[Census] Recorded {written} active Ghent listings to {census_path}")
+            written = append_census_snapshot(all_cards, census_path=target_census_path)
+            print(f"\n[Census:{transaction}] Recorded {written} active Ghent listings to {target_census_path}", flush=True)
         else:
-            print("\n[Census] No cards captured; skipping write.")
+            print(f"\n[Census:{transaction}] No cards captured; skipping write.", flush=True)
             return {"cards": 0, "saved": 0, "diff": {}}
 
         diff = diff_cards_against_history(
             all_cards,
             prev_history,
-            last_scraped_fn=get_last_scraped_date,
+            last_scraped_fn=lambda pid: get_last_scraped_date(pid, data_dir=target_data_dir),
             refresh_stale_days=refresh_stale_days,
         )
         print(
-            f"[Census] Diff summary: "
+            f"[Census:{transaction}] Diff summary: "
             f"new={len(diff['new'])}, "
             f"price_changed={len(diff['price_changed'])}, "
             f"status_changed={len(diff['status_changed'])}, "
             f"stale={len(diff['stale'])}, "
-            f"unchanged={len(diff['unchanged'])}"
+            f"unchanged={len(diff['unchanged'])}",
+            flush=True,
         )
 
         # Prioritise brand-new listings and price cuts first!
         fetch_queue = diff["new"] + diff["price_changed"] + diff["status_changed"] + diff["stale"]
         if fetch_changed and fetch_queue:
             if max_fetches and len(fetch_queue) > max_fetches:
-                print(f"[Census] Capping full-page downloads at {max_fetches}/{len(fetch_queue)} for politeness.")
+                print(
+                    f"[Census:{transaction}] Capping full-page downloads at "
+                    f"{max_fetches}/{len(fetch_queue)} for politeness.",
+                    flush=True,
+                )
                 fetch_queue = fetch_queue[:max_fetches]
-            print(f"[Census] Downloading full HTML for {len(fetch_queue)} new/changed listings...")
+            print(f"[Census:{transaction}] Downloading full HTML for {len(fetch_queue)} new/changed listings...", flush=True)
             for i, card in enumerate(fetch_queue):
                 hurl = card.get("url")
                 if not hurl:
                     continue
-                if save_house_data(driver, hurl):
+                if save_house_data(driver, hurl, data_dir=target_data_dir):
                     total_saved += 1
-                delay = random.uniform(5, 10)
-                if (i + 1) % 10 == 0:
-                    delay = random.uniform(15, 25)
-                    print(f"  -- Polite pause after {i+1} properties --")
+                delay = random.uniform(4, 7)
+                if (i + 1) % 15 == 0:
+                    delay = random.uniform(12, 20)
+                    print(f"  -- Polite pause after {i+1}/{len(fetch_queue)} properties (saved={total_saved}) --", flush=True)
                 time.sleep(delay)
 
         return {
@@ -671,5 +688,5 @@ def run_market_census(
             "diff": {k: len(v) for k, v in diff.items()},
         }
     finally:
-        print(f"\n[Census] Complete. Active listings seen: {len(all_cards)}, full HTML saved: {total_saved}")
+        print(f"\n[Census:{transaction}] Complete. Active listings seen: {len(all_cards)}, full HTML saved: {total_saved}", flush=True)
         _safe_quit(driver)

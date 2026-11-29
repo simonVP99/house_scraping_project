@@ -346,7 +346,38 @@ export interface DealItem {
   expected_closing_discount_pct?: number | null;
   bid_range_low_eur?: number | null;
   bid_range_high_eur?: number | null;
+  // Issue #25 — rental AVM & yield overlay
+  estimated_rent_eur?: number | null;
+  rent_low_eur?: number | null;
+  rent_high_eur?: number | null;
+  gross_yield_pct?: number | null;
+  net_yield_pct?: number | null;
   source: "live" | "corpus_recent" | string;
+}
+
+export interface RentalEstimate {
+  estimated_rent_eur: number;
+  rent_low_eur: number;
+  rent_high_eur: number;
+  interval_level: number;
+  is_kot: boolean;
+  note?: string;
+  rent_per_sqm_eur?: number | null;
+  yield: {
+    monthly_rent_eur: number;
+    annual_rent_eur: number;
+    purchase_price_eur: number;
+    gross_yield_pct: number;
+    net_yield_pct: number;
+    price_to_rent_ratio: number;
+    gross_to_net_drag_pct: number;
+    cost_stack: {
+      operating_cost_ratio_of_rent: number;
+      property_tax_pct_of_price: number;
+      amortised_acquisition_pct_of_price: number;
+    };
+    assumptions: Record<string, number>;
+  } | null;
 }
 
 export interface ClosingCalibration {
@@ -430,6 +461,7 @@ export interface DealsQuery {
   expired_only?: boolean;
   relisted_only?: boolean;
   include_outliers?: boolean;
+  min_yield_pct?: number;
   limit?: number;
 }
 
@@ -560,6 +592,7 @@ export interface PropertyDossier {
   caveats?: DataCaveat[];
   clearing?: ClearingSignal | null;
   closing_calibration?: ClosingCalibration | null;
+  rental?: RentalEstimate | null;
   regime: {
     code: string;
     label: string;

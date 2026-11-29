@@ -581,6 +581,7 @@ class LiveListingsService:
         expired_only: bool = False,
         relisted_only: bool = False,
         include_outliers: bool = False,
+        min_yield_pct: float | None = None,
         limit: int = 200,
     ) -> dict:
         """City-wide deal feed: uses live scraped listings when fresh, otherwise falls back
@@ -1016,6 +1017,29 @@ class LiveListingsService:
             df["expected_closing_discount_pct"] = None
             df["bid_range_low_eur"] = None
             df["bid_range_high_eur"] = None
+
+        # Issue #25 — Rental AVM & yield overlay (independent artifact; absent on Lite).
+        try:
+            from api.rental import get_rental_service
+            rent_svc = get_rental_service()
+            rent_df = rent_svc.score_frame(df) if rent_svc.is_available else None
+            if rent_df is not None and len(rent_df) == len(df):
+                for col in ("estimated_rent_eur", "rent_low_eur", "rent_high_eur",
+                            "gross_yield_pct", "net_yield_pct"):
+                    df[col] = rent_df[col].reindex(df.index).values
+            else:
+                for col in ("estimated_rent_eur", "rent_low_eur", "rent_high_eur",
+                            "gross_yield_pct", "net_yield_pct"):
+                    df[col] = None
+        except Exception:
+            for col in ("estimated_rent_eur", "rent_low_eur", "rent_high_eur",
+                        "gross_yield_pct", "net_yield_pct"):
+                df[col] = None
+
+        # Issue #25 — min_yield_pct filter (gross yield, investor screen).
+        if min_yield_pct is not None:
+            y = pd.to_numeric(df.get("gross_yield_pct"), errors="coerce")
+            df = df[y.notna() & (y >= float(min_yield_pct))].copy()
 
         # Apply user filters
         def _norm(s):

@@ -865,6 +865,27 @@ class PredictionService:
         if photo_urls:
             form_out["photo_urls"] = photo_urls
 
+        # Issue #25 — Rental AVM & yield (separate artifact; absent -> None).
+        rental_snapshot = None
+        try:
+            from api.rental import get_rental_service
+            rent_svc = get_rental_service()
+            if rent_svc.is_available:
+                rent_row = dict(clean_row)
+                rent_row.setdefault("price", asking_price)
+                if "pred_price_per_sqm" in feat_df.columns:
+                    rent_row["pred_price_per_sqm"] = feat_df["pred_price_per_sqm"].iloc[0]
+                if "dist_from_center" in feat_df.columns:
+                    rent_row["dist_from_center"] = feat_df["dist_from_center"].iloc[0]
+                if "age" in feat_df.columns:
+                    rent_row["age"] = feat_df["age"].iloc[0]
+                if "n_snapshots" in feat_df.columns:
+                    rent_row["n_snapshots"] = feat_df["n_snapshots"].iloc[0]
+                rent_row["price"] = asking_price if asking_price else predicted_eur
+                rental_snapshot = rent_svc.score_one(rent_row)
+        except Exception:
+            rental_snapshot = None
+
         # Attach cross-listing parcel timeline summary when known (Issue #26)
         timeline_summary = None
         pid_for_tl = clean_row.get("property_id")
@@ -959,6 +980,7 @@ class PredictionService:
                     ),
                 },
                 "closing_calibration": closing_cal,
+                "rental": rental_snapshot,
                 "model_version": self.bundle.metadata.get("model_version", "phase7-lean5"),
             },
             "environment": environment_snapshot,

@@ -126,6 +126,8 @@ export default function DealsPage() {
   const [expiredOnly, setExpiredOnly] = useState(false);
   const [relistedOnly, setRelistedOnly] = useState(false);
   const [includeOutliers, setIncludeOutliers] = useState(false);
+  // Issue #25 — investor screen on gross rental yield
+  const [minYield, setMinYield] = useState<number>(0);
   const [sortKey, setSortKey] = useState<SortKey>("delta_pct");
   const [sortDesc, setSortDesc] = useState(true);
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -165,6 +167,7 @@ export default function DealsPage() {
       expired_only: expiredOnly,
       relisted_only: relistedOnly,
       include_outliers: includeOutliers,
+      min_yield_pct: minYield > 0 ? minYield : undefined,
       limit: 200,
     }),
     [
@@ -193,6 +196,7 @@ export default function DealsPage() {
       expiredOnly,
       relistedOnly,
       includeOutliers,
+      minYield,
     ],
   );
 
@@ -222,6 +226,7 @@ export default function DealsPage() {
     setExpiredOnly(false);
     setRelistedOnly(false);
     setIncludeOutliers(false);
+    setMinYield(0);
   };
 
   const { data, isLoading, error } = useDeals(queryParams);
@@ -803,6 +808,28 @@ export default function DealsPage() {
             <span>Include full local archive (13.4k homes)</span>
           </label>
         </div>
+        {/* Issue #25 — investor yield screen */}
+        <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-border/60">
+          <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+            Investor screen
+          </span>
+          <label className="inline-flex items-center gap-1.5 font-medium">
+            <span className="text-muted-foreground">Min gross yield</span>
+            <select
+              value={minYield}
+              onChange={(e) => setMinYield(Number(e.target.value))}
+              className="h-7 rounded-md border border-input bg-card px-1.5 text-xs"
+              title="Estimated gross rental yield (annual rent / asking price) from the Ghent rental AVM"
+            >
+              <option value={0}>Any</option>
+              <option value={3}>≥ 3.0%</option>
+              <option value={3.5}>≥ 3.5%</option>
+              <option value={4}>≥ 4.0%</option>
+              <option value={4.5}>≥ 4.5%</option>
+              <option value={5}>≥ 5.0%</option>
+            </select>
+          </label>
+        </div>
       </div>
 
       {error && (
@@ -994,6 +1021,20 @@ export default function DealsPage() {
                                 className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-muted text-muted-foreground border border-border"
                               >
                                 {d.dom_days}d DOM
+                              </span>
+                            )}
+                            {d.gross_yield_pct != null && (
+                              <span
+                                title={`Estimated rent €${d.estimated_rent_eur?.toLocaleString()}/mo (80% band €${d.rent_low_eur?.toLocaleString()}–€${d.rent_high_eur?.toLocaleString()}) · gross ${d.gross_yield_pct.toFixed(2)}% · net ${d.net_yield_pct?.toFixed(2)}%`}
+                                className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
+                                  d.gross_yield_pct >= 4
+                                    ? "bg-positive/10 text-positive border-positive/25"
+                                    : d.gross_yield_pct >= 3.5
+                                      ? "bg-warning/10 text-warning border-warning/25"
+                                      : "bg-muted text-muted-foreground border-border"
+                                }`}
+                              >
+                                Yield {d.gross_yield_pct.toFixed(1)}%
                               </span>
                             )}
                             {d.agency_overpricing_bias_pct != null && d.agency_overpricing_bias_pct >= 3 && (

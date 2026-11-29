@@ -191,6 +191,55 @@ function DossierBody({
         </div>
       </div>
 
+      {/* Issue #25 — Rental AVM & Yield */}
+      {dossier.rental?.yield && (
+        <div className="rounded-lg px-3.5 py-2.5 text-xs border bg-card border-border">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5 min-w-0">
+              <span className="font-semibold uppercase tracking-wider text-[10px] text-primary">
+                Rental Potential &amp; Investor Yield
+              </span>
+              <p className="text-muted-foreground">
+                Estimated market rent €{dossier.rental.estimated_rent_eur.toLocaleString()}/mo
+                {" "}(80% €{dossier.rental.rent_low_eur.toLocaleString()}–€{dossier.rental.rent_high_eur.toLocaleString()})
+                {dossier.rental.rent_per_sqm_eur != null && <> · €{dossier.rental.rent_per_sqm_eur}/m²</>}
+              </p>
+            </div>
+            <div className="flex items-center gap-4 tabular-nums shrink-0">
+              <div className="text-right">
+                <span className="text-[10px] uppercase tracking-wider text-muted-foreground block">Gross</span>
+                <span
+                  className={`font-semibold ${
+                    dossier.rental.yield.gross_yield_pct >= 4
+                      ? "text-positive"
+                      : dossier.rental.yield.gross_yield_pct >= 3.5
+                        ? "text-warning"
+                        : "text-foreground"
+                  }`}
+                >
+                  {dossier.rental.yield.gross_yield_pct.toFixed(2)}%
+                </span>
+              </div>
+              <div className="text-right">
+                <span className="text-[10px] uppercase tracking-wider text-muted-foreground block">Net</span>
+                <span className="font-semibold text-foreground">
+                  {dossier.rental.yield.net_yield_pct.toFixed(2)}%
+                </span>
+              </div>
+              <div className="text-right">
+                <span className="text-[10px] uppercase tracking-wider text-muted-foreground block">P/R</span>
+                <span className="font-semibold text-foreground">
+                  {dossier.rental.yield.price_to_rent_ratio.toFixed(1)}×
+                </span>
+              </div>
+            </div>
+          </div>
+          {dossier.rental.is_kot && dossier.rental.note && (
+            <p className="mt-1 text-[10px] text-warning">{dossier.rental.note}</p>
+          )}
+        </div>
+      )}
+
       {/* Issue #32 — Market Clearing & Negotiation-Room Signal */}
       {dossier.clearing && (
         <div

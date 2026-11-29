@@ -225,6 +225,31 @@ export interface PredictionResult {
       shift_eur: number;
       shift_pct: number;
     } | null;
+    // Issue #25 — Rental AVM & gross/net yield overlay
+    rental?: {
+      estimated_rent_eur: number;
+      rent_low_eur: number;
+      rent_high_eur: number;
+      interval_level: number;
+      is_kot: boolean;
+      note?: string;
+      rent_per_sqm_eur?: number | null;
+      yield: {
+        monthly_rent_eur: number;
+        annual_rent_eur: number;
+        purchase_price_eur: number;
+        gross_yield_pct: number;
+        net_yield_pct: number;
+        price_to_rent_ratio: number;
+        gross_to_net_drag_pct: number;
+        cost_stack: {
+          operating_cost_ratio_of_rent: number;
+          property_tax_pct_of_price: number;
+          amortised_acquisition_pct_of_price: number;
+        };
+        assumptions: Record<string, number>;
+      } | null;
+    } | null;
     // Issue #31 — Post-hoc Statbel Asking-to-Sold Closing Calibration
     closing_calibration?: {
       estimated_closing_price_eur: number;
