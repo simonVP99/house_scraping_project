@@ -137,6 +137,16 @@ PYTHONPATH="$PROJECT_DIR:$PROJECT_DIR/src" "$PROJECT_DIR/.venv-api/bin/python" -
 echo "[2c/4] Evaluating saved-search deal alerts (config/saved_searches.json)..."
 PYTHONPATH="$PROJECT_DIR:$PROJECT_DIR/src" "$PROJECT_DIR/.venv-api/bin/python" -u scripts/deal_alerts.py || echo "  WARNING: deal_alerts evaluation failed; continuing refresh."
 
+echo "[2d/4] Checking Issue #5 tail specialists (rebuild only when OOF corpus changed)..."
+TAIL_BUNDLE="$PROJECT_DIR/outputs/models/production/tail_experts.joblib"
+TAIL_SRC="$PROJECT_DIR/outputs/models/production/oof_analytics.parquet"
+if [[ ! -f "$TAIL_BUNDLE" ]] || [[ "$TAIL_SRC" -nt "$TAIL_BUNDLE" ]]; then
+  PYTHONPATH="$PROJECT_DIR:$PROJECT_DIR/src" "$PROJECT_DIR/.venv-api/bin/python" -u src/build_tail_experts.py \
+    || echo "  WARNING: tail expert rebuild failed; keeping previous bundle."
+else
+  echo "  tail_experts.joblib is current (OOF corpus unchanged)."
+fi
+
 echo "[3/4] Notifying local API (if up at $API_URL)..."
 if curl -sf "${API_URL}/api/health" >/dev/null 2>&1; then
   curl -sf -X POST "${API_URL}/api/listings/refresh" && echo ""

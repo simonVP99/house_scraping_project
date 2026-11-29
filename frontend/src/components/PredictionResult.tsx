@@ -214,6 +214,27 @@ export default function PredictionResultCard({
           </div>
         </div>
 
+        {/* Issue #5: Gated tail-specialist adjustment notice (only in the tails) */}
+        {prediction.tail_experts?.applied && (
+          <div className="mt-4 pt-3 border-t border-border/70 flex flex-wrap items-center gap-2 text-[11px]">
+            <span className="font-semibold uppercase tracking-wider text-[10px] text-muted-foreground">
+              {prediction.tail_experts.band === "high" ? "Luxury Band Specialist" : "Entry-Level Band Specialist"}
+            </span>
+            <span className="text-muted-foreground">
+              ensemble {formatEur(prediction.tail_experts.ensemble_eur)} →{" "}
+              <strong className="text-foreground">{formatEur(prediction.predicted_price)}</strong>{" "}
+              <span
+                className={
+                  prediction.tail_experts.shift_eur > 0 ? "text-positive" : "text-negative"
+                }
+              >
+                ({prediction.tail_experts.shift_pct > 0 ? "+" : ""}
+                {prediction.tail_experts.shift_pct.toFixed(1)}%)
+              </span>
+            </span>
+          </div>
+        )}
+
         {/* Issue #31: Statbel Asking-to-Sold Closing Estimate & Bid Strategy strip */}
         {prediction.closing_calibration && (
           <div className="mt-4 pt-3.5 border-t border-border/70 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">

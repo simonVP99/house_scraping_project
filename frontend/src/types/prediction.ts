@@ -217,6 +217,14 @@ export interface PredictionResult {
     used_e5?: boolean;
     ensemble?: EnsembleBreakdown | null;
     narrative?: ValuationNarrative | null;
+    // Issue #5 — gated tail specialists for the <€250k / €750k+ price bands
+    tail_experts?: {
+      applied: boolean;
+      band: "low" | "high" | null;
+      ensemble_eur: number;
+      shift_eur: number;
+      shift_pct: number;
+    } | null;
     // Issue #31 — Post-hoc Statbel Asking-to-Sold Closing Calibration
     closing_calibration?: {
       estimated_closing_price_eur: number;

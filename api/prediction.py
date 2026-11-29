@@ -274,6 +274,22 @@ class PredictionService:
                 self.jepa_inspector = CrossModalJEPAInspector.load(DEFAULT_JEPA_PATH)
             except Exception:
                 self.jepa_inspector = None
+        self._tail_experts_loaded = False
+        self._tail_experts = None
+
+    def _get_tail_experts(self):
+        """Lazily load the Issue #5 gated tail specialists (~271 KB, VPS-Lite safe)."""
+        if not self._tail_experts_loaded:
+            self._tail_experts_loaded = True
+            try:
+                from tail_experts import DEFAULT_BUNDLE_PATH as TAIL_BUNDLE_PATH
+                from tail_experts import TailExpertBundle
+
+                if os.path.exists(TAIL_BUNDLE_PATH):
+                    self._tail_experts = TailExpertBundle.load(TAIL_BUNDLE_PATH)
+            except Exception:
+                self._tail_experts = None
+        return self._tail_experts
 
     @staticmethod
     def _build_ensemble_breakdown(
@@ -687,6 +703,27 @@ class PredictionService:
         # Zero-retrain training-set leakage guard: when scoring an unmodified Immoweb listing
         # that already existed in the training corpus, serve its cluster-clean 5-fold OOF
         # valuation instead of the full-fit in-sample prediction (which shrinks deals by ~40%).
+        # Issue #5 — gated tail specialists for the <€250k / €750k+ bands.
+        # Applied BEFORE the OOF guard so the OOF target (a cluster-clean ensemble
+        # value) is rescaled consistently, and before the conformal band is derived
+        # so the interval keeps tracking the served point estimate.
+        tail_blend_applied = False
+        tail_ensemble_eur = predicted_eur
+        try:
+            tail_bundle = self._get_tail_experts()
+            if tail_bundle is not None and tail_bundle.is_available:
+                blended = float(tail_bundle.blend_one(pred_out["feat_df"], predicted_eur))
+                if np.isfinite(blended) and blended > 0 and abs(blended - predicted_eur) > 1.0:
+                    scale = blended / max(predicted_eur, 1.0)
+                    predicted_eur = blended
+                    low_eur *= scale
+                    high_eur *= scale
+                    low_90_eur *= scale
+                    high_90_eur *= scale
+                    tail_blend_applied = True
+        except Exception:
+            tail_blend_applied = False
+
         valuation_source = "live_inference"
         oof_hit = self._lookup_oof_holdout(clean_row.get("property_id")) if use_oof_guard else None
         if oof_hit:
@@ -907,6 +944,20 @@ class PredictionService:
                 "used_e5": used_e5,
                 "ensemble": ensemble_breakdown,
                 "narrative": narrative,
+                "tail_experts": {
+                    "applied": bool(tail_blend_applied),
+                    "band": (
+                        "low" if tail_blend_applied and tail_ensemble_eur < 280_000
+                        else "high" if tail_blend_applied and tail_ensemble_eur > 650_000
+                        else None
+                    ),
+                    "ensemble_eur": round(tail_ensemble_eur),
+                    "shift_eur": round(predicted_eur - tail_ensemble_eur) if tail_blend_applied else 0,
+                    "shift_pct": (
+                        round((predicted_eur / tail_ensemble_eur - 1.0) * 100.0, 2)
+                        if tail_blend_applied and tail_ensemble_eur > 0 else 0.0
+                    ),
+                },
                 "closing_calibration": closing_cal,
                 "model_version": self.bundle.metadata.get("model_version", "phase7-lean5"),
             },
