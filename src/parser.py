@@ -142,6 +142,72 @@ def parse_epc_reference(ref):
     return year, revision
 
 
+_TEXT_RECOVERY_KEYS = (
+    *_AMENITY_PATTERNS.keys(),
+    'primary_energy_consumption',
+    'energy_label',
+    'year_built',
+    'cadastral_income',
+)
+
+
+def extract_text_recoveries(description, description_nl, description_fr, missing_keys):
+    """Pure extraction of missing amenity flags & metrics from listing prose.
+
+    Returns a dict of ``{column: value}`` for each key in ``missing_keys`` that
+    could be recovered from the non-empty description texts.  Never mutates its
+    inputs, making it safe to cache, test in isolation, or accelerate natively.
+    """
+    if not missing_keys:
+        return {}
+    texts = [
+        t for t in (description, description_nl, description_fr)
+        if isinstance(t, str) and t.strip()
+    ]
+    if not texts:
+        return {}
+    combined = '\n'.join(texts)
+    missing = set(missing_keys)
+    found = {}
+
+    for column, pattern in _AMENITY_PATTERNS.items():
+        if column not in missing:
+            continue
+        match = pattern.search(combined)
+        if not match:
+            continue
+        prefix = combined[max(0, match.start() - 25):match.start()]
+        found[column] = not bool(_NEGATION.search(prefix))
+
+    if 'primary_energy_consumption' in missing:
+        m = _TEXT_EPC_KWH_RE.search(combined)
+        if m:
+            val = float(m.group(1))
+            if 10 <= val <= 1500:
+                found['primary_energy_consumption'] = val
+
+    if 'energy_label' in missing:
+        m = _TEXT_EPC_LABEL_RE.search(combined)
+        if m:
+            label = m.group(1).upper()
+            if label in {'A++', 'A+', 'A', 'B', 'C', 'D', 'E', 'F'}:
+                found['energy_label'] = label
+
+    if 'year_built' in missing:
+        m = _TEXT_YEAR_BUILT_RE.search(combined)
+        if m:
+            found['year_built'] = int(m.group(1))
+
+    if 'cadastral_income' in missing:
+        m = _TEXT_CADASTRAL_RE.search(combined)
+        if m:
+            val = int(m.group(1))
+            if 100 <= val <= 15000:
+                found['cadastral_income'] = val
+
+    return found
+
+
 def recover_amenities_from_text(description, row):
     """Fill tri-state *unknown* amenity flags and key missing metrics from text.
 
@@ -150,62 +216,18 @@ def recover_amenities_from_text(description, row):
     the flag to ``False`` rather than leaving it unknown.
     Returns the list of column names that were recovered.
     """
-    recovered = []
-    texts = [
-        t for t in (
-            description,
-            row.get('description_nl'),
-            row.get('description_fr'),
-        ) if isinstance(t, str) and t.strip()
-    ]
-    if not texts:
-        return recovered
-    combined = '\n'.join(texts)
-
-    for column, pattern in _AMENITY_PATTERNS.items():
-        if row.get(column) is not None:
-            continue
-        match = pattern.search(combined)
-        if not match:
-            continue
-        prefix = combined[max(0, match.start() - 25):match.start()]
-        if _NEGATION.search(prefix):
-            row[column] = False
-        else:
-            row[column] = True
-        recovered.append(column)
-
-    if row.get('primary_energy_consumption') is None:
-        m = _TEXT_EPC_KWH_RE.search(combined)
-        if m:
-            val = float(m.group(1))
-            if 10 <= val <= 1500:
-                row['primary_energy_consumption'] = val
-                recovered.append('primary_energy_consumption')
-
-    if row.get('energy_label') is None:
-        m = _TEXT_EPC_LABEL_RE.search(combined)
-        if m:
-            label = m.group(1).upper()
-            if label in {'A++', 'A+', 'A', 'B', 'C', 'D', 'E', 'F'}:
-                row['energy_label'] = label
-                recovered.append('energy_label')
-
-    if row.get('year_built') is None:
-        m = _TEXT_YEAR_BUILT_RE.search(combined)
-        if m:
-            row['year_built'] = int(m.group(1))
-            recovered.append('year_built')
-
-    if row.get('cadastral_income') is None:
-        m = _TEXT_CADASTRAL_RE.search(combined)
-        if m:
-            val = int(m.group(1))
-            if 100 <= val <= 15000:
-                row['cadastral_income'] = val
-                recovered.append('cadastral_income')
-
-    return recovered
+    missing = [k for k in _TEXT_RECOVERY_KEYS if row.get(k) is None]
+    if not missing:
+        return []
+    found = extract_text_recoveries(
+        description,
+        row.get('description_nl'),
+        row.get('description_fr'),
+        missing,
+    )
+    if found:
+        row.update(found)
+    return list(found.keys())
 
 
 # =============================================================================
@@ -1197,3 +1219,41 @@ def parse_data_folder_parallel(root_directory, output_file, stop_after=None,
 def _manifest_key_for(file_path):
     property_id, date_str = parse_file_identity(file_path)
     return f"{property_id}|{date_str}"
+
+# >>> fast-anything: src.parser.clean_text >>>
+# Uses the verified Rust port. FAST_ANYTHING_DISABLE=1 runs the Python above instead.
+# Undo with:  fast-anything disable src.parser.clean_text
+def _fast_anything_load():
+    import os, sys
+    if os.environ.get("FAST_ANYTHING_DISABLE"):
+        return None
+    lib = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../.fast/lib"))
+    if lib not in sys.path:
+        sys.path.append(lib)
+    try:
+        from fa_src_parser_clean_text import clean_text
+    except ImportError:
+        return None
+    return clean_text
+clean_text = _fast_anything_load() or clean_text
+del _fast_anything_load
+# <<< fast-anything: src.parser.clean_text <<<
+
+# >>> fast-anything: src.parser.extract_text_recoveries >>>
+# Uses the verified Rust port. FAST_ANYTHING_DISABLE=1 runs the Python above instead.
+# Undo with:  fast-anything disable src.parser.extract_text_recoveries
+def _fast_anything_load():
+    import os, sys
+    if os.environ.get("FAST_ANYTHING_DISABLE"):
+        return None
+    lib = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../.fast/lib"))
+    if lib not in sys.path:
+        sys.path.append(lib)
+    try:
+        from fa_src_parser_extract_text_recoveries import extract_text_recoveries
+    except ImportError:
+        return None
+    return extract_text_recoveries
+extract_text_recoveries = _fast_anything_load() or extract_text_recoveries
+del _fast_anything_load
+# <<< fast-anything: src.parser.extract_text_recoveries <<<

@@ -25,3 +25,6 @@ neighbourhood_map.html
 src/nb.ipynb
 *.ipynb
 exteral_data/
+
+# fast-anything (profiling/port tooling, local install + artifacts)
+.fast/

@@ -11,10 +11,20 @@ SRC_DIR = os.path.join(PROJECT_ROOT, 'src')
 if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 
-from parser import build_row, parse_epc_reference, recover_amenities_from_text
+from parser import (
+    _TEXT_RECOVERY_KEYS,
+    build_row,
+    clean_text,
+    extract_text_recoveries,
+    parse_epc_reference,
+    recover_amenities_from_text,
+)
 from preprocessing import (
+    DEFAULT_GRAPH_PATH,
     PreprocessConfig,
     _ensure_booleans,
+    _get_street_graph,
+    _street_graph_cache_path,
     build_dataset,
     clean_raw,
     fit_preprocessing,
@@ -188,4 +198,134 @@ def test_sentinel_cleaning_and_apartment_plot_zero():
     assert pd.isna(transformed.loc[0, 'energy_label'])
     # Sub-room surface exceeding livable_area (900 > 45) is clamped to 45
     assert transformed.loc[0, 'bedroom_surface_sum'] == 45.0
+
+
+# =============================================================================
+# Issue #35: Pure extract_text_recoveries seam + optional Rust parity
+# =============================================================================
+
+def test_extract_text_recoveries_unit_and_non_mutation():
+    missing = list(_TEXT_RECOVERY_KEYS)
+    missing_copy = list(missing)
+    nl = (
+        'Gezellige rijwoning zonder lift met zonnige tuin en vloerverwarming. '
+        'Geen zwembad, maar wel zonnepanelen en warmtepomp. '
+        'Bouwjaar 1938. EPC: 142 kWh/m² (Energielabel B). KI: € 920.'
+    )
+    fr = 'Appartement sans ascenseur avec terrasse.'
+    found = extract_text_recoveries(nl, nl, fr, missing)
+    assert missing == missing_copy  # never mutates caller's list
+    assert found['has_lift'] is False
+    assert found['has_garden'] is True
+    assert found['has_swimming_pool'] is False
+    assert found['has_photovoltaic_panels'] is True
+    assert found['has_heat_pump'] is True
+    assert found['has_terrace'] is True
+    assert found['primary_energy_consumption'] == 142.0
+    assert found['energy_label'] == 'B'
+    assert found['year_built'] == 1938
+    assert found['cadastral_income'] == 920
+
+    # Filtering: only requested missing keys are returned
+    subset = extract_text_recoveries(nl, None, None, ['has_garden', 'year_built'])
+    assert set(subset.keys()) == {'has_garden', 'year_built'}
+
+    # Out-of-bounds EPC / cadastral values are ignored
+    oob = extract_text_recoveries(
+        'EPC 9999 kWh/m2. Kadastraal inkomen: 250000 euro. EPC 4 kWh/m2.',
+        None,
+        None,
+        ['primary_energy_consumption', 'cadastral_income'],
+    )
+    assert 'primary_energy_consumption' not in oob
+    assert 'cadastral_income' not in oob
+
+    # Empty / None inputs return empty dict cleanly
+    assert extract_text_recoveries(None, '', '   ', missing) == {}
+    assert extract_text_recoveries(nl, nl, fr, []) == {}
+
+
+def test_fast_anything_rust_python_parity():
+    """When local .fast/lib Rust ports exist, verify bit-exact parity with pure Python."""
+    import subprocess
+
+    samples = [
+        'Prachtig appartement zonder lift met zonnepanelen en warmtepomp. Bouwjaar: 2019. EPC: 95 kWh/m2 (Energielabel A). Kadastraal inkomen: € 845. Geen tuin.',
+        'Maison 3 façades avec jardin, garage et terrasse. Sans ascenseur. PEB C (210 kWh/m²). RC: 1240 €.',
+        'Instapklare woning met  <b>dubbele</b>  beglazing &amp; kelder.\n\n  Geen terras, niet voorzien van airco.',
+        'Studio 25m² in hartje Gent. EPC 380 kWh/m2 label D. Bouwjaar 1974.',
+        '',
+    ]
+    script = (
+        'import json, sys; sys.path.insert(0, "src"); '
+        'import parser as p; '
+        'samples = json.loads(sys.argv[1]); '
+        'keys = list(p._TEXT_RECOVERY_KEYS); '
+        'out = [{"clean": p.clean_text(s), "rec": p.extract_text_recoveries(s, s, None, keys)} for s in samples]; '
+        'print(json.dumps(out, sort_keys=True))'
+    )
+    import json
+    env_py = {**os.environ, 'FAST_ANYTHING_DISABLE': '1'}
+    env_fast = {k: v for k, v in os.environ.items() if k != 'FAST_ANYTHING_DISABLE'}
+
+    res_py = subprocess.check_output(
+        [sys.executable, '-c', script, json.dumps(samples)],
+        cwd=PROJECT_ROOT,
+        env=env_py,
+        text=True,
+    )
+    res_fast = subprocess.check_output(
+        [sys.executable, '-c', script, json.dumps(samples)],
+        cwd=PROJECT_ROOT,
+        env=env_fast,
+        text=True,
+    )
+    assert json.loads(res_py) == json.loads(res_fast)
+
+
+# =============================================================================
+# Issue #36: Disk-cached Ghent street STRtree index (_get_street_graph)
+# =============================================================================
+
+def test_street_graph_cache_invalidation_and_corrupt_recovery(tmp_path, monkeypatch):
+    import preprocessing as pp
+
+    if not os.path.exists(DEFAULT_GRAPH_PATH):
+        pytest.skip('ghent_region_network.graphml not present')
+
+    cache_dir = str(tmp_path / 'graph_cache')
+    monkeypatch.setattr(pp, 'DEFAULT_GRAPH_CACHE_DIR', cache_dir)
+    monkeypatch.setattr(pp, '_CACHED_STREET_GRAPH', None)
+
+    cpath = _street_graph_cache_path(DEFAULT_GRAPH_PATH, cache_dir=cache_dir)
+    assert cpath is not None
+    assert not os.path.exists(cpath)
+
+    # 1. Corrupt cache file should silently fall back to GraphML and rewrite cache cleanly
+    os.makedirs(cache_dir, exist_ok=True)
+    with open(cpath, 'wb') as fh:
+        fh.write(b'corrupted truncated pickle bytes')
+
+    bundle = _get_street_graph()
+    assert bundle is not None
+    tree_all, hw_all, tree_main, hw_main, undesirable = bundle
+    assert len(hw_all) > 10_000
+    assert tree_main is not None
+    assert os.path.getsize(cpath) > 100_000  # rewritten cleanly
+
+    # 2. Warm load from disk cache (resetting in-memory singleton) works without osmnx
+    monkeypatch.setattr(pp, '_CACHED_STREET_GRAPH', None)
+    bundle_warm = _get_street_graph()
+    assert bundle_warm is not None
+    assert len(bundle_warm[1]) == len(hw_all)
+    assert len(bundle_warm[3]) == len(hw_main)
+
+    # 3. Cache key changes when graph file mtime/size changes
+    dummy_a = tmp_path / 'a.graphml'
+    dummy_a.write_text('a')
+    k1 = _street_graph_cache_path(str(dummy_a), cache_dir=cache_dir)
+    dummy_a.write_text('ab_longer_content')
+    k2 = _street_graph_cache_path(str(dummy_a), cache_dir=cache_dir)
+    assert k1 != k2
+
 

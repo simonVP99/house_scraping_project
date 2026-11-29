@@ -215,39 +215,75 @@ def build_pid_episodes(
     df["dt_day"] = df["dt"].dt.normalize()
     df = df.drop_duplicates(subset=["property_id", "dt_day"], keep="last")
 
-    # Normalize key fields
-    df["price_num"] = pd.to_numeric(df["price"], errors="coerce")
-    df["area_num"] = pd.to_numeric(df["livable_area"], errors="coerce")
-    df["lat_num"] = pd.to_numeric(df.get("latitude"), errors="coerce")
-    df["lon_num"] = pd.to_numeric(df.get("longitude"), errors="coerce")
+    # Normalize key fields once into flat Python lists / NumPy arrays
+    # (avoids 300k+ pandas Series allocations from groupby + dropna().iloc[-1])
+    n_rows = len(df)
+    if n_rows == 0:
+        return pd.DataFrame(), pd.DataFrame()
+
+    pids_col = df["property_id"].tolist()
+    dts_col = df["dt_day"].tolist()
+    prices_col = pd.to_numeric(df["price"], errors="coerce").to_numpy(dtype=float)
+    areas_col = pd.to_numeric(df["livable_area"], errors="coerce").to_numpy(dtype=float)
+    lats_col = (
+        pd.to_numeric(df["latitude"], errors="coerce").to_numpy(dtype=float)
+        if "latitude" in df.columns
+        else np.full(n_rows, np.nan, dtype=float)
+    )
+    lons_col = (
+        pd.to_numeric(df["longitude"], errors="coerce").to_numpy(dtype=float)
+        if "longitude" in df.columns
+        else np.full(n_rows, np.nan, dtype=float)
+    )
+
+    def _opt_list(col_name: str) -> list[Any]:
+        return df[col_name].tolist() if col_name in df.columns else [None] * n_rows
+
+    agencies_col = _opt_list("immo_office_name")
+    seller_types_col = _opt_list("seller_type")
+    opts_col = _opt_list("is_under_option")
+    solds_col = _opt_list("is_sold_or_rented")
+    postal_col = _opt_list("postal_code")
+    street_col = _opt_list("street")
+    hnr_col = _opt_list("house_number")
+    box_col = _opt_list("box")
+    ptype_col = _opt_list("property_type")
+    subtype_col = _opt_list("property_subtype")
+
+    def _last_valid_obj(col_list: list[Any], start: int, end: int) -> Any:
+        for i in range(end - 1, start - 1, -1):
+            v = col_list[i]
+            if v is not None and v == v:
+                return v
+        return None
+
+    def _last_valid_float(arr: np.ndarray, start: int, end: int) -> float:
+        for i in range(end - 1, start - 1, -1):
+            v = float(arr[i])
+            if v == v:  # fast NaN check
+                return v
+        return float("nan")
 
     episodes: list[dict[str, Any]] = []
     pid_rows: list[dict[str, Any]] = []
 
-    for pid, grp in df.groupby("property_id", sort=False):
-        dts = grp["dt_day"].tolist()
-        prices = grp["price_num"].tolist()
-        agencies = grp["immo_office_name"].tolist() if "immo_office_name" in grp.columns else [None] * len(grp)
-        seller_types = grp["seller_type"].tolist() if "seller_type" in grp.columns else [None] * len(grp)
-        opts = grp["is_under_option"].tolist() if "is_under_option" in grp.columns else [False] * len(grp)
-        solds = grp["is_sold_or_rented"].tolist() if "is_sold_or_rented" in grp.columns else [False] * len(grp)
+    # Linear scan over contiguous runs of equal property_id (df is already sorted)
+    g_start = 0
+    while g_start < n_rows:
+        pid = pids_col[g_start]
+        g_end = g_start + 1
+        while g_end < n_rows and pids_col[g_end] == pid:
+            g_end += 1
 
-        # Pick stable non-null address/area/type metadata from latest available snapshot
-        def _last_valid(col_name: str):
-            if col_name not in grp.columns:
-                return None
-            vals = grp[col_name].dropna()
-            return vals.iloc[-1] if len(vals) > 0 else None
-
-        postal = _last_valid("postal_code")
-        street = _last_valid("street")
-        hnr = _last_valid("house_number")
-        box = _last_valid("box")
-        ptype = _last_valid("property_type")
-        subtype = _last_valid("property_subtype")
-        area = float(_last_valid("area_num")) if _last_valid("area_num") is not None else float("nan")
-        lat = float(_last_valid("lat_num")) if _last_valid("lat_num") is not None else float("nan")
-        lon = float(_last_valid("lon_num")) if _last_valid("lon_num") is not None else float("nan")
+        postal = _last_valid_obj(postal_col, g_start, g_end)
+        street = _last_valid_obj(street_col, g_start, g_end)
+        hnr = _last_valid_obj(hnr_col, g_start, g_end)
+        box = _last_valid_obj(box_col, g_start, g_end)
+        ptype = _last_valid_obj(ptype_col, g_start, g_end)
+        subtype = _last_valid_obj(subtype_col, g_start, g_end)
+        area = _last_valid_float(areas_col, g_start, g_end)
+        lat = _last_valid_float(lats_col, g_start, g_end)
+        lon = _last_valid_float(lons_col, g_start, g_end)
 
         addr_key = make_address_key(postal, street, hnr)
         box_norm = normalize_box(box)
@@ -255,36 +291,74 @@ def build_pid_episodes(
 
         # Split same-pid observations into round-trip episodes when gap > roundtrip_gap_days
         ep_slices: list[tuple[int, int]] = []
-        start_i = 0
-        for idx in range(1, len(dts)):
-            gap = (dts[idx] - dts[idx - 1]).days
-            if gap > roundtrip_gap_days:
-                ep_slices.append((start_i, idx))
-                start_i = idx
-        ep_slices.append((start_i, len(dts)))
+        s_i = g_start
+        for idx in range(g_start + 1, g_end):
+            if (dts_col[idx] - dts_col[idx - 1]).days > roundtrip_gap_days:
+                ep_slices.append((s_i, idx))
+                s_i = idx
+        ep_slices.append((s_i, g_end))
 
-        for ep_idx, (s_i, e_i) in enumerate(ep_slices):
-            ep_dts = dts[s_i:e_i]
-            ep_prices = [float(p) for p in prices[s_i:e_i] if pd.notna(p) and float(p) > 0]
-            init_p = ep_prices[0] if ep_prices else None
-            last_p = ep_prices[-1] if ep_prices else None
+        first_valid_p: float | None = None
+        last_valid_p: float | None = None
+
+        for ep_idx, (es, ee) in enumerate(ep_slices):
+            init_p: float | None = None
+            last_p: float | None = None
+            ep_opt = False
+            ep_sold = False
+
+            for idx in range(es, ee):
+                p = float(prices_col[idx])
+                if p == p and p > 0.0:
+                    if init_p is None:
+                        init_p = p
+                    last_p = p
+                    if first_valid_p is None:
+                        first_valid_p = p
+                    last_valid_p = p
+                if not ep_opt:
+                    o = opts_col[idx]
+                    if o is not None and o == o and bool(o):
+                        ep_opt = True
+                if not ep_sold:
+                    s = solds_col[idx]
+                    if s is not None and s == s and bool(s):
+                        ep_sold = True
+
             p_chg_pct = (
                 round((last_p - init_p) / init_p * 100.0, 2)
-                if (init_p and last_p and init_p > 0)
+                if (init_p and last_p and init_p > 0.0)
                 else 0.0
             )
-            ep_ag = next((str(a).strip() for a in reversed(agencies[s_i:e_i]) if pd.notna(a) and str(a).strip()), None)
-            ep_st = next((str(s).strip() for s in reversed(seller_types[s_i:e_i]) if pd.notna(s) and str(s).strip()), None)
-            ep_opt = any(bool(o) for o in opts[s_i:e_i] if pd.notna(o))
-            ep_sold = any(bool(s) for s in solds[s_i:e_i] if pd.notna(s))
+
+            ep_ag: str | None = None
+            for idx in range(ee - 1, es - 1, -1):
+                a = agencies_col[idx]
+                if a is not None and a == a:
+                    sa = str(a).strip()
+                    if sa:
+                        ep_ag = sa
+                        break
+
+            ep_st: str | None = None
+            for idx in range(ee - 1, es - 1, -1):
+                st = seller_types_col[idx]
+                if st is not None and st == st:
+                    sst = str(st).strip()
+                    if sst:
+                        ep_st = sst
+                        break
+
             status = "sold_or_rented" if ep_sold else ("under_option" if ep_opt else "listed")
+            dt_first = dts_col[es]
+            dt_last = dts_col[ee - 1]
             episodes.append({
                 "property_id": pid,
                 "pid_episode_idx": ep_idx,
-                "first_seen": ep_dts[0],
-                "last_seen": ep_dts[-1],
-                "duration_days": int((ep_dts[-1] - ep_dts[0]).days),
-                "n_snapshots": int(e_i - s_i),
+                "first_seen": dt_first,
+                "last_seen": dt_last,
+                "duration_days": int((dt_last - dt_first).days),
+                "n_snapshots": int(ee - es),
                 "initial_price": round(init_p) if init_p is not None else None,
                 "latest_price": round(last_p) if last_p is not None else None,
                 "price_change_pct": p_chg_pct,
@@ -294,14 +368,13 @@ def build_pid_episodes(
                 "is_under_option": ep_opt,
             })
 
-        valid_prices = [float(p) for p in prices if pd.notna(p) and float(p) > 0]
         pid_rows.append({
             "property_id": pid,
-            "first_seen": dts[0],
-            "last_seen": dts[-1],
+            "first_seen": dts_col[g_start],
+            "last_seen": dts_col[g_end - 1],
             "n_pid_episodes": len(ep_slices),
-            "initial_price": round(valid_prices[0]) if valid_prices else None,
-            "latest_price": round(valid_prices[-1]) if valid_prices else None,
+            "initial_price": round(first_valid_p) if first_valid_p is not None else None,
+            "latest_price": round(last_valid_p) if last_valid_p is not None else None,
             "addr_key": addr_key,
             "box_norm": box_norm,
             "property_type": str(ptype or "").strip().upper(),
@@ -314,6 +387,8 @@ def build_pid_episodes(
             "house_number": str(hnr).strip() if hnr is not None else None,
             "box": str(box).strip() if box is not None else None,
         })
+
+        g_start = g_end
 
     return pd.DataFrame(pid_rows), pd.DataFrame(episodes)
 
