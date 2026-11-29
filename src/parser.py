@@ -279,8 +279,88 @@ def normalize_street(value):
 
 
 # =============================================================================
-# JSON extraction
+# JSON extraction & page diagnostics
 # =============================================================================
+
+_NETERROR_CODE_RE = re.compile(r'\b(ERR_[A-Z0-9_]+)\b')
+_HTML_TITLE_RE = re.compile(r'<title[^>]*>(.*?)</title>', re.I | re.S)
+
+
+def diagnose_payload(html):
+    """Classify an Immoweb HTML document's ``window.classified`` health (read-only).
+
+    Returns ``(status, detail)`` where ``status`` is one of:
+    - ``'ok'``: valid ``window.classified`` JSON object found
+    - ``'captcha_block'``: DataDome / CAPTCHA interstitial
+    - ``'chrome_neterror'``: Chromium offline/network-error page (e.g. ``ERR_NETWORK_CHANGED``)
+    - ``'truncated_payload'``: ``window.classified = {`` present but JSON is malformed/truncated
+    - ``'empty_or_short'``: empty or < 2 KB response with no payload
+    - ``'spa_shell_unhydrated'``: Immoweb HTML shell returned without ``window.classified``
+
+    Never mutates input and does not change :func:`extract_classified_json` contracts.
+    """
+    if not html or not isinstance(html, str):
+        return 'empty_or_short', 'empty'
+
+    if 'captcha-delivery' in html or 'geo.captcha-delivery.com' in html:
+        return 'captcha_block', 'captcha-delivery'
+
+    # Check valid payload first so a legitimate listing whose prose mentions
+    # an error code is never misclassified.
+    decoder = json.JSONDecoder()
+    saw_assignment = False
+    last_decode_error = None
+    search_from = 0
+    while True:
+        idx = html.find('window.classified', search_from)
+        if idx == -1:
+            break
+        eq = html.find('=', idx)
+        if eq != -1 and eq - idx < 40:
+            brace = html.find('{', eq)
+            if brace != -1 and brace - eq < 40:
+                saw_assignment = True
+                try:
+                    obj, _ = decoder.raw_decode(html, brace)
+                    if isinstance(obj, dict):
+                        return 'ok', None
+                except json.JSONDecodeError as exc:
+                    last_decode_error = f'{exc.msg} (pos {exc.pos})'
+        search_from = idx + len('window.classified')
+
+    if saw_assignment:
+        return 'truncated_payload', last_decode_error or 'JSONDecodeError'
+
+    # Chromium network-error page (<body class="neterror"> + ERR_*)
+    err_match = _NETERROR_CODE_RE.search(html)
+    if (
+        'class="neterror"' in html
+        or "class='neterror'" in html
+        or 'chrome-error://' in html
+        or ('error-code' in html and err_match is not None)
+    ):
+        return 'chrome_neterror', err_match.group(1) if err_match else 'neterror'
+
+    if len(html) < 2000:
+        return 'empty_or_short', f'len={len(html)}'
+
+    title_match = _HTML_TITLE_RE.search(html)
+    title = clean_text(title_match.group(1), 120) if title_match else None
+    return 'spa_shell_unhydrated', title or 'no_window_classified'
+
+
+def diagnose_html_file(file_path):
+    """Read ``file_path`` and return a concise failure reason string."""
+    try:
+        with open(file_path, 'r', encoding='utf-8', errors='replace') as handle:
+            html = handle.read()
+    except OSError as exc:
+        return f'os_error:{type(exc).__name__}'
+    status, detail = diagnose_payload(html)
+    if status == 'ok':
+        return 'ok'
+    return f'{status}:{detail}' if detail else status
+
 
 def extract_classified_json(html):
     """Pull the ``window.classified = {...}`` payload out of raw HTML.
@@ -936,6 +1016,62 @@ def save_manifest(manifest_file, keys):
     _atomic_write_json(manifest_file, {'parsed_keys': sorted(keys)})
 
 
+def _extract_info_with_reason(file_path):
+    """Worker helper for ``parse_data_folder_parallel`` that preserves exact failure reason."""
+    property_id, date_str = parse_file_identity(file_path)
+    try:
+        with open(file_path, 'r', encoding='utf-8', errors='replace') as handle:
+            html = handle.read()
+    except OSError as exc:
+        return None, f'os_error:{type(exc).__name__}'
+
+    data = extract_classified_json(html)
+    if data is None:
+        status, detail = diagnose_payload(html)
+        reason = f'{status}:{detail}' if detail else status
+        return None, reason
+
+    return build_row(data, property_id, date_str), None
+
+
+def _merge_failures_csv(failures_file, new_failures, succeeded_files=None):
+    """Merge per-run failures into ``failures_file`` without discarding prior history.
+
+    - Retains prior failure records for files not parsed in this run.
+    - Updates the reason for files that failed again.
+    - Removes entries for files that now succeeded (``succeeded_files``).
+    """
+    merged = {}
+    if os.path.exists(failures_file):
+        try:
+            prev_df = pl.read_csv(failures_file)
+            if 'file' in prev_df.columns and 'reason' in prev_df.columns:
+                for row in prev_df.iter_rows(named=True):
+                    f = row.get('file')
+                    if f:
+                        merged[str(f)] = str(row.get('reason') or 'unknown')
+        except Exception:
+            pass
+
+    if succeeded_files:
+        for f in succeeded_files:
+            merged.pop(str(f), None)
+
+    for item in new_failures:
+        f = item.get('file')
+        if f:
+            merged[str(f)] = str(item.get('reason') or 'unknown')
+
+    if not merged:
+        return 0
+
+    out_rows = [{'file': f, 'reason': merged[f]} for f in sorted(merged)]
+    tmp = failures_file + '.tmp'
+    pl.DataFrame(out_rows).write_csv(tmp)
+    os.replace(tmp, failures_file)
+    return len(out_rows)
+
+
 def parse_data_folder_parallel(root_directory, output_file, stop_after=None,
                                failures_file=None, manifest_file=None,
                                incremental=False, workers=None):
@@ -982,19 +1118,21 @@ def parse_data_folder_parallel(root_directory, output_file, stop_after=None,
     print(f"Parsing {len(all_files)} HTML files in parallel...")
     rows = []
     failures = []
+    succeeded_files = []
 
     with ProcessPoolExecutor(max_workers=_effective_workers(workers)) as executor:
-        futures = {executor.submit(extract_info, path): path for path in all_files}
+        futures = {executor.submit(_extract_info_with_reason, path): path for path in all_files}
         for future in tqdm(as_completed(futures), total=len(futures),
                            desc="Parsing HTML files",
                            disable=not sys.stderr.isatty()):
             path = futures[future]
             try:
-                result = future.result()
+                result, reason = future.result()
                 if result:
                     rows.append(result)
+                    succeeded_files.append(path)
                 else:
-                    failures.append({'file': path, 'reason': 'no_classified_payload'})
+                    failures.append({'file': path, 'reason': reason or 'no_classified_payload'})
             except Exception as exc:  # noqa: BLE001 - report, don't abort the run
                 failures.append({'file': path, 'reason': f'{type(exc).__name__}: {exc}'})
 
@@ -1011,13 +1149,36 @@ def parse_data_folder_parallel(root_directory, output_file, stop_after=None,
             f"`if __name__ == '__main__':` on this platform (spawn-based "
             f"multiprocessing).")
 
-    print(f"Parsed {len(rows)} files, {len(failures)} failures "
-          f"({len(failures) / max(len(all_files), 1) * 100:.3f}%).")
+    # Separate pre-existing backlog failures (already logged in failures_file)
+    # from newly failing files in this run so incremental logs never conflate them.
+    prior_failed_files = set()
+    if failures_file and os.path.exists(failures_file):
+        try:
+            prev_df = pl.read_csv(failures_file)
+            if 'file' in prev_df.columns:
+                prior_failed_files = set(prev_df['file'].cast(pl.Utf8).to_list())
+        except Exception:
+            prior_failed_files = set()
 
-    if failures:
+    backlog_failures = [f for f in failures if f['file'] in prior_failed_files]
+    fresh_failures = [f for f in failures if f['file'] not in prior_failed_files]
+    fresh_attempted = len(rows) + len(fresh_failures)
+    if backlog_failures:
+        print(
+            f"Parsed {len(rows)} files, {len(fresh_failures)} new failures "
+            f"({len(fresh_failures) / max(fresh_attempted, 1) * 100:.3f}% fresh fail rate) "
+            f"+ {len(backlog_failures)} pre-existing backlog failures."
+        )
+    else:
+        print(f"Parsed {len(rows)} files, {len(failures)} failures "
+              f"({len(failures) / max(len(all_files), 1) * 100:.3f}%).")
+
+    if failures or (succeeded_files and failures_file and os.path.exists(failures_file)):
         if failures_file:
-            pl.DataFrame(failures).write_csv(failures_file)
-            print(f"  Failure manifest written to {failures_file}")
+            total_logged = _merge_failures_csv(
+                failures_file, failures, succeeded_files=succeeded_files
+            )
+            print(f"  Failure manifest updated at {failures_file} ({total_logged} total tracked)")
         else:
             for item in failures[:10]:
                 print(f"  FAILED {item['file']}: {item['reason']}")

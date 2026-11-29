@@ -118,6 +118,12 @@ export default function DealsPage() {
   const [minDelta, setMinDelta] = useState<number>(5);
   const [belowBandOnly, setBelowBandOnly] = useState(false);
   const [availableOnly, setAvailableOnly] = useState(false);
+  // Issues #26 & #27 — FSBO / Stale / Expired / Relisted / Outlier controls
+  const [sellerType, setSellerType] = useState<string>("ALL");
+  const [minDomDays, setMinDomDays] = useState<number>(0);
+  const [expiredOnly, setExpiredOnly] = useState(false);
+  const [relistedOnly, setRelistedOnly] = useState(false);
+  const [includeOutliers, setIncludeOutliers] = useState(false);
   const [sortKey, setSortKey] = useState<SortKey>("delta_pct");
   const [sortDesc, setSortDesc] = useState(true);
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -152,6 +158,11 @@ export default function DealsPage() {
       min_delta_pct: minDelta,
       below_band_only: belowBandOnly,
       available_only: availableOnly,
+      seller_type: sellerType !== "ALL" ? sellerType : undefined,
+      min_dom_days: minDomDays > 0 ? minDomDays : undefined,
+      expired_only: expiredOnly,
+      relisted_only: relistedOnly,
+      include_outliers: includeOutliers,
       limit: 200,
     }),
     [
@@ -175,6 +186,11 @@ export default function DealsPage() {
       minDelta,
       belowBandOnly,
       availableOnly,
+      sellerType,
+      minDomDays,
+      expiredOnly,
+      relistedOnly,
+      includeOutliers,
     ],
   );
 
@@ -199,6 +215,11 @@ export default function DealsPage() {
     setMinDelta(5);
     setBelowBandOnly(false);
     setAvailableOnly(false);
+    setSellerType("ALL");
+    setMinDomDays(0);
+    setExpiredOnly(false);
+    setRelistedOnly(false);
+    setIncludeOutliers(false);
   };
 
   const { data, isLoading, error } = useDeals(queryParams);
@@ -618,7 +639,89 @@ export default function DealsPage() {
           </div>
         </div>
 
-        {/* Row 3: Quick Toggle Chips (all evaluated locally) */}
+        {/* Row 3b: Opportunity Radar Presets (Issues #26 & #27) */}
+        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-border/60">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mr-1">
+            Radar Presets:
+          </span>
+          <button
+            type="button"
+            onClick={() => setSellerType(sellerType === "private" ? "ALL" : "private")}
+            className={`text-xs font-medium px-2.5 py-1 rounded-full border transition-colors cursor-pointer ${
+              sellerType === "private"
+                ? "bg-primary text-primary-foreground border-primary"
+                : "bg-background text-foreground border-border hover:bg-muted/60"
+            }`}
+          >
+            Private sellers (FSBO)
+          </button>
+          <button
+            type="button"
+            onClick={() => setPriceCutOnly((v) => !v)}
+            className={`text-xs font-medium px-2.5 py-1 rounded-full border transition-colors cursor-pointer ${
+              priceCutOnly
+                ? "bg-warning text-warning-foreground border-warning"
+                : "bg-background text-foreground border-border hover:bg-muted/60"
+            }`}
+          >
+            Price drops
+          </button>
+          <button
+            type="button"
+            onClick={() => setMinDomDays((d) => (d >= 60 ? 0 : 60))}
+            className={`text-xs font-medium px-2.5 py-1 rounded-full border transition-colors cursor-pointer ${
+              minDomDays >= 60
+                ? "bg-primary text-primary-foreground border-primary"
+                : "bg-background text-foreground border-border hover:bg-muted/60"
+            }`}
+          >
+            Stale &gt;60d (negotiable)
+          </button>
+          <button
+            type="button"
+            onClick={() => setRelistedOnly((v) => !v)}
+            className={`text-xs font-medium px-2.5 py-1 rounded-full border transition-colors cursor-pointer ${
+              relistedOnly
+                ? "bg-primary text-primary-foreground border-primary"
+                : "bg-background text-foreground border-border hover:bg-muted/60"
+            }`}
+          >
+            Stealth relists
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setExpiredOnly((v) => !v);
+              if (!expiredOnly) setAvailableOnly(false);
+            }}
+            className={`text-xs font-medium px-2.5 py-1 rounded-full border transition-colors cursor-pointer ${
+              expiredOnly
+                ? "bg-primary text-primary-foreground border-primary"
+                : "bg-background text-foreground border-border hover:bg-muted/60"
+            }`}
+          >
+            Recently disappeared / expired
+          </button>
+          <label
+            title="Show degenerate outliers (Biddit opening bids, life-annuity monthly prices, <25 m² micro-studios, placeholder asks <€100k, or |delta| > 60%)"
+            className="inline-flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none ml-auto"
+          >
+            <input
+              type="checkbox"
+              checked={includeOutliers}
+              onChange={(e) => setIncludeOutliers(e.target.checked)}
+              className="rounded border-input accent-[var(--color-primary)] w-3.5 h-3.5"
+            />
+            <span>
+              Show flagged outliers
+              {!includeOutliers && (data?.outliers_hidden ?? 0) > 0
+                ? ` (${data?.outliers_hidden} hidden)`
+                : ""}
+            </span>
+          </label>
+        </div>
+
+        {/* Row 4: Quick Toggle Chips (all evaluated locally) */}
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2 pt-2 border-t border-border/60 text-xs">
           <label className="inline-flex items-center gap-1.5 font-medium text-foreground cursor-pointer select-none">
             <input
@@ -829,6 +932,57 @@ export default function DealsPage() {
                             <span className="text-sm font-medium text-foreground">
                               {d.neighbourhood || d.address}
                             </span>
+                            {d.seller_class === "private" && (
+                              <span
+                                title="Private seller (FSBO — Te koop door de eigenaar, no agency commission)"
+                                className="text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded bg-primary/12 text-primary border border-primary/30"
+                              >
+                                FSBO
+                              </span>
+                            )}
+                            {d.seller_class === "notary_auction" && (
+                              <span
+                                title="Notary / Biddit public sale — listed price is an opening bid / reserve, not a standard asking price"
+                                className="text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded bg-warning/15 text-warning border border-warning/35"
+                              >
+                                Notary / Auction
+                              </span>
+                            )}
+                            {d.is_relisted && (d.relist_count ?? 0) > 0 && (
+                              <span
+                                title={`Detected across ${d.total_episodes ?? (d.relist_count ?? 0) + 1} listing episodes since ${d.timeline_first_seen ?? "earlier"}${d.cumulative_price_cut_eur ? ` (−€${d.cumulative_price_cut_eur.toLocaleString("en-US")} cumulative)` : ""}`}
+                                className="text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded bg-warning/12 text-warning border border-warning/35"
+                              >
+                                Relisted {d.relist_count}×
+                                {d.cumulative_price_cut_eur && d.cumulative_price_cut_eur > 0
+                                  ? ` · −${formatEurCompact(d.cumulative_price_cut_eur)}`
+                                  : ""}
+                              </span>
+                            )}
+                            {d.dom_days != null && d.dom_days >= 60 && (
+                              <span
+                                title={`On the market for ${d.dom_days} days — elevated negotiation leverage`}
+                                className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-muted text-muted-foreground border border-border"
+                              >
+                                {d.dom_days}d DOM
+                              </span>
+                            )}
+                            {d.agency_overpricing_bias_pct != null && d.agency_overpricing_bias_pct >= 3 && (
+                              <span
+                                title={`${d.agency ?? "Agency"} historically prices +${d.agency_overpricing_bias_pct.toFixed(1)}% above Phase-7 fair value`}
+                                className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-muted text-muted-foreground border border-border"
+                              >
+                                Agency +{d.agency_overpricing_bias_pct.toFixed(1)}%
+                              </span>
+                            )}
+                            {d.is_outlier_flagged && d.sanity_flags && (
+                              <span
+                                title={`Sanity flags: ${d.sanity_flags.replaceAll("|", ", ")}`}
+                                className="text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded bg-negative/10 text-negative border border-negative/25"
+                              >
+                                Outlier
+                              </span>
+                            )}
                             {d.band_position === "below_band" && (
                               <span className="text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded bg-positive/10 text-positive border border-positive/25">
                                 Below 80% band

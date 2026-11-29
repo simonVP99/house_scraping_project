@@ -212,3 +212,104 @@ def test_deals_endpoint_and_filters():
     cmp_body = resp_cmp.get_json()
     assert cmp_body["count"] == 2
     assert [p["property_id"] for p in cmp_body["properties"]] == ["101", "102"]
+
+
+def test_find_html_files_reads_canonical_scraper_layout(tmp_path):
+    from datetime import date, timedelta
+    from api.live_listings import LiveListingsService
+
+    today_tag = date.today().strftime("%d%m%Y")
+    prev_tag = (date.today() - timedelta(days=2)).strftime("%d%m%Y")
+    old_tag = (date.today() - timedelta(days=20)).strftime("%d%m%Y")
+
+    # Property 1001 has both today and 2d ago -> should pick today's file
+    p1 = tmp_path / "1001"
+    p1.mkdir()
+    (p1 / f"full_source_{prev_tag}.html").write_text("older")
+    (p1 / f"full_source_{today_tag}.html").write_text("newest")
+
+    # Property 1002 only scraped 2d ago -> still within rolling 14-day window
+    p2 = tmp_path / "1002"
+    p2.mkdir()
+    (p2 / f"full_source_{prev_tag}.html").write_text("two_days_ago")
+
+    # Property 1003 scraped 20d ago -> outside 14-day window
+    p3 = tmp_path / "1003"
+    p3.mkdir()
+    (p3 / f"full_source_{old_tag}.html").write_text("too_old")
+
+    svc = LiveListingsService.__new__(LiveListingsService)
+    files, latest_tag = svc._find_html_files(window_days=14, data_dir=str(tmp_path))
+
+    by_pid = {pid: path for path, pid in files}
+    assert latest_tag == today_tag
+    assert set(by_pid.keys()) == {"1001", "1002"}
+    assert by_pid["1001"].endswith(f"full_source_{today_tag}.html")
+    assert by_pid["1002"].endswith(f"full_source_{prev_tag}.html")
+
+
+def test_live_listings_routes_known_training_ids_to_oof(tmp_path, monkeypatch):
+    from datetime import date
+    import numpy as np
+    import pandas as pd
+    import api.live_listings as ll_mod
+    from api.live_listings import LiveListingsService
+
+    today_tag = date.today().strftime("%d%m%Y")
+    for pid in ("2001", "2002"):
+        d = tmp_path / pid
+        d.mkdir()
+        (d / f"full_source_{today_tag}.html").write_text("<html>dummy</html>")
+
+    monkeypatch.setattr(ll_mod, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(ll_mod, "CACHE_CSV", str(tmp_path / "today_predictions.csv"))
+
+    pred_svc = MagicMock()
+    pred_svc.bundle = MagicMock()
+
+    def _parse(_html, url):
+        pid = url.rsplit("/", 1)[-1]
+        return {
+            "property_id": pid,
+            "price": 300_000.0,
+            "livable_area": 120.0,
+            "number_of_bedrooms": 3,
+            "building_condition": "GOOD",
+            "energy_label": "B",
+            "property_type": "HOUSE",
+            "street": "Veldstraat",
+            "house_number": "1",
+            "postal_code": "9000",
+            "city": "Gent",
+        }
+
+    pred_svc.parse_immoweb_html.side_effect = _parse
+    # Full-fit bundle returns memorized ~310k for both; 2001 has leak-free OOF = 390k!
+    pred_svc.predict_batch_parsed.return_value = {
+        "predicted_eur": np.array([310_000.0, 310_000.0]),
+        "low_eur": np.array([270_000.0, 270_000.0]),
+        "high_eur": np.array([356_000.0, 356_000.0]),
+        "interval_halfwidth_pct": np.array([15.0, 15.0]),
+        "feat_df": pd.DataFrame({"neighbourhood": ["Binnenstad", "Binnenstad"]}),
+    }
+
+    loader = MagicMock()
+    loader.analytics_df = pd.DataFrame([
+        {"property_id": "2001", "pred_mm_eur": 390_000.0, "pred_tt_eur": 375_000.0},
+    ])
+
+    svc = LiveListingsService.__new__(LiveListingsService)
+    svc.prediction_service = pred_svc
+    svc.data_loader = loader
+    svc.listings_df = None
+    svc.date_used = None
+    svc._generate()
+
+    df = svc.listings_df.set_index("property_id")
+    # 2001 was in training corpus -> routed to leak-free OOF 390k (30% deal!)
+    assert df.loc["2001", "predicted_price"] == 390_000
+    assert df.loc["2001", "valuation_source"] == "oof_holdout"
+    assert df.loc["2001", "delta_pct"] == 30.0
+    # 2002 is unseen -> keeps live bundle prediction 310k
+    assert df.loc["2002", "predicted_price"] == 310_000
+    assert df.loc["2002", "valuation_source"] == "live_inference"

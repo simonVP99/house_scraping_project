@@ -68,6 +68,11 @@ def main() -> int:
                         help='do not fail when target-derived columns are present')
     parser.add_argument('--keep-commercial', action='store_true',
                         help='do not drop commercial/mixed-use listings')
+    parser.add_argument('--max-date', default=None,
+                        help='Exclude listings first seen after YYYY-MM-DD (e.g. trailing -30d cutoff).')
+    parser.add_argument('--trailing-days', type=int, default=0,
+                        help='Exclude listings seen within the last N days of the latest scrape date '
+                             '(e.g. --trailing-days 30 keeps the last month strictly unseen for live deal hunting).')
     parser.add_argument('--strict', action='store_true',
                         help='exit non-zero if any critical validation check fails')
     args = parser.parse_args()
@@ -79,6 +84,27 @@ def main() -> int:
     print(f'Loading {args.input} ...')
     raw = _read_input(args.input)
     print(f'  {len(raw):,} rows x {len(raw.columns)} columns')
+
+    # Optional trailing temporal embargo so recent/active listings stay unseen by the model
+    if (args.max_date or (args.trailing_days and args.trailing_days > 0)) and 'date_obtained' in raw.columns:
+        dt_parsed = pd.to_datetime(raw['date_obtained'], format='%d%m%Y', errors='coerce')
+        if dt_parsed.isna().all():
+            dt_parsed = pd.to_datetime(raw['date_obtained'], errors='coerce')
+        cutoff = None
+        if args.max_date:
+            cutoff = pd.Timestamp(args.max_date)
+        elif args.trailing_days > 0:
+            max_dt = dt_parsed.max()
+            if pd.notna(max_dt):
+                cutoff = max_dt - pd.Timedelta(days=args.trailing_days)
+        if cutoff is not None:
+            before_n = len(raw)
+            keep_mask = dt_parsed.notna() & (dt_parsed <= cutoff)
+            raw = raw.loc[keep_mask].copy()
+            print(
+                f'  Temporal cutoff <= {cutoff.strftime("%Y-%m-%d")}: '
+                f'kept {len(raw):,}/{before_n:,} rows (embargoed {before_n - len(raw):,} recent snapshots)'
+            )
 
     config = PreprocessConfig(
         keep_observation=args.keep_observation,

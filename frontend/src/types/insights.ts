@@ -319,6 +319,22 @@ export interface DealItem {
   has_condition_mislabel?: boolean | null;
   has_text_under_option?: boolean | null;
   caveat_codes?: string | null;
+  // Issue #27 — seller/negotiation leverage & outlier sanity flags
+  seller_class?: "private" | "notary_auction" | "developer" | "agency" | "company" | "unknown" | string;
+  seller_type?: string | null;
+  agency_overpricing_bias_pct?: number | null;
+  dom_days?: number | null;
+  recently_expired?: boolean;
+  sanity_flags?: string | null;
+  is_outlier_flagged?: boolean;
+  // Issue #26 — cross-listing physical-dwelling timeline summary
+  is_relisted?: boolean;
+  relist_count?: number;
+  total_episodes?: number;
+  cumulative_price_cut_eur?: number | null;
+  cumulative_price_cut_pct?: number | null;
+  timeline_first_seen?: string | null;
+  agency_switches?: number;
   source: "live" | "corpus_recent" | string;
 }
 
@@ -357,14 +373,57 @@ export interface DealsQuery {
   min_delta_pct?: number;
   below_band_only?: boolean;
   available_only?: boolean;
+  seller_type?: string;
+  min_dom_days?: number;
+  expired_only?: boolean;
+  relisted_only?: boolean;
+  include_outliers?: boolean;
   limit?: number;
 }
 
 export interface DealsResponse {
   deals: DealItem[];
   total: number;
+  outliers_hidden?: number;
   source: "live_scrape" | "corpus_recent" | "empty" | string;
   date_used: string | null;
+}
+
+export interface TimelineEpisode {
+  property_id: string;
+  first_seen: string | null;
+  last_seen: string | null;
+  duration_days: number;
+  n_snapshots: number;
+  initial_price: number | null;
+  latest_price: number | null;
+  price_change_pct: number;
+  agency: string | null;
+  seller_type: string | null;
+  status: string;
+  gap_from_prev_days: number | null;
+  is_current?: boolean;
+}
+
+export interface ParcelTimeline {
+  timeline_id: string;
+  match_tier: string;
+  is_quarantined: boolean;
+  is_relisted: boolean;
+  relist_count: number;
+  distinct_pid_relists: number;
+  total_pids: number;
+  total_episodes: number;
+  first_seen: string | null;
+  last_seen: string | null;
+  total_span_days: number;
+  initial_price: number | null;
+  latest_price: number | null;
+  cumulative_price_change_eur: number | null;
+  cumulative_price_change_pct: number | null;
+  agency_switches: number;
+  agencies: string[];
+  episodes: TimelineEpisode[];
 }
 
 export interface AffordabilityResponse {
@@ -473,7 +532,9 @@ export interface PropertyDossier {
     bookmark_count: number | null;
     agency: string | null;
     seller_type: string | null;
+    seller_class?: string | null;
     price_history: DossierPricePoint[];
+    timeline?: ParcelTimeline | null;
   };
   structure: {
     property_type: string | null;

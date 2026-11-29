@@ -44,6 +44,7 @@ export default function WhatIfSimulator({
   const [doubleGlazing, setDoubleGlazing] = useState<boolean>(
     baseFormData.has_double_glazing == null ? true : Boolean(baseFormData.has_double_glazing),
   );
+  const [renoCostEur, setRenoCostEur] = useState<string>("");
 
   if (baseFormData !== prevBase) {
     setPrevBase(baseFormData);
@@ -53,6 +54,7 @@ export default function WhatIfSimulator({
     setSolar(Boolean(baseFormData.has_photovoltaic_panels));
     setHeatPump(Boolean(baseFormData.has_heat_pump));
     setDoubleGlazing(baseFormData.has_double_glazing == null ? true : Boolean(baseFormData.has_double_glazing));
+    setRenoCostEur("");
   }
 
   const baseEpc = String(baseFormData.energy_label ?? "C");
@@ -109,8 +111,14 @@ export default function WhatIfSimulator({
     setSolar(next.has_photovoltaic_panels);
     setHeatPump(next.has_heat_pump);
     setDoubleGlazing(next.has_double_glazing);
+    // Indicative Ghent renovation budget prefill (editable by user)
+    const estCost = preset === "epc_b" ? Math.round((area * 320) / 5000) * 5000 : Math.round((area * 1200) / 5000) * 5000;
+    setRenoCostEur(String(Math.max(15_000, estCost)));
     onSimulate({ ...baseFormData, ...next });
   };
+
+  const parsedCost = renoCostEur.trim() ? Number(renoCostEur) : null;
+  const netGain = parsedCost != null && !Number.isNaN(parsedCost) && parsedCost > 0 ? delta - parsedCost : null;
 
   return (
     <section aria-label="Renovation what-if simulator" className="rounded-xl border border-border bg-card p-5 space-y-4">
@@ -148,27 +156,57 @@ export default function WhatIfSimulator({
       {/* Before / After Delta Banner when simulated */}
       {Math.abs(delta) >= 500 && (
         <div
-          className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3 text-sm ${
+          className={`rounded-lg border px-4 py-3 text-sm space-y-2.5 ${
             delta > 0
               ? "border-positive/25 bg-positive/5"
               : "border-negative/25 bg-negative/5"
           }`}
         >
-          <div className="flex items-center gap-2.5 flex-wrap tabular-nums">
-            <span className="text-muted-foreground">Baseline {formatEur(basePrediction)}</span>
-            <ArrowRight className="w-3.5 h-3.5 text-muted-foreground" />
-            <span className="font-semibold text-foreground">Simulated {formatEur(currentPrediction)}</span>
-            <span className={`font-bold ${delta > 0 ? "text-positive" : "text-negative"}`}>
-              {formatEurSigned(delta)} ({formatPctSigned(deltaPct)})
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 flex-wrap tabular-nums">
+              <span className="text-muted-foreground">Baseline {formatEur(basePrediction)}</span>
+              <ArrowRight className="w-3.5 h-3.5 text-muted-foreground" />
+              <span className="font-semibold text-foreground">Simulated {formatEur(currentPrediction)}</span>
+              <span className={`font-bold ${delta > 0 ? "text-positive" : "text-negative"}`}>
+                {formatEurSigned(delta)} ({formatPctSigned(deltaPct)})
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setRenoCostEur("");
+                onReset();
+              }}
+              className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" /> Reset to original
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onReset}
-            className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground cursor-pointer"
-          >
-            <RotateCcw className="w-3.5 h-3.5" /> Reset to original
-          </button>
+
+          <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-border/50 text-xs tabular-nums">
+            <label htmlFor="sim-reno-cost" className="text-muted-foreground">
+              Est. renovation cost (€):
+            </label>
+            <input
+              id="sim-reno-cost"
+              type="number"
+              step={5000}
+              min={0}
+              placeholder="e.g. 60000"
+              value={renoCostEur}
+              onChange={(e) => setRenoCostEur(e.target.value)}
+              className="h-7 w-28 rounded border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+            />
+            {netGain != null && (
+              <span className="text-muted-foreground">
+                Net equity impact:{" "}
+                <strong className={netGain >= 0 ? "text-positive" : "text-negative"}>
+                  {formatEurSigned(netGain)}
+                </strong>{" "}
+                ({Math.round((delta / parsedCost!) * 100)}% cost recoup)
+              </span>
+            )}
+          </div>
         </div>
       )}
 

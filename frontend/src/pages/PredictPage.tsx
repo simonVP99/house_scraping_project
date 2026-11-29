@@ -1,11 +1,17 @@
 import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import UrlAnalyzer from "../components/UrlAnalyzer";
 import ManualEntry from "../components/ManualEntry";
 import { useModelMetadata } from "../hooks/useInsights";
+import { useRuntimeStatus } from "../hooks/usePrediction";
 
 export default function PredictPage() {
-  const [mode, setMode] = useState<"url" | "manual">("manual");
+  const [searchParams] = useSearchParams();
+  const initialMode: "url" | "manual" =
+    searchParams.get("mode") === "url" || searchParams.get("url") ? "url" : "manual";
+  const [mode, setMode] = useState<"url" | "manual">(initialMode);
   const { data: meta } = useModelMetadata();
+  const { data: runtime } = useRuntimeStatus();
 
   const mmMdape = meta?.tracks.multimodal.oof_normal.mdape;
   const ttMdape = meta?.tracks.tabular_text.oof_normal.mdape;
@@ -22,24 +28,42 @@ export default function PredictPage() {
             Property Fair-Value Estimator
           </h1>
           <p className="text-sm text-muted-foreground mt-1">
-            Agency-blind Ghent valuation with heteroscedastic conformal intervals, TreeSHAP attribution, and live what-if simulation
+            Agency-blind Ghent valuation with full how &amp; why transparency: 5-model votes, TreeSHAP drivers, open-data context, conformal bands &amp; renovation ROI
           </p>
         </div>
 
         {/* Live Model Telemetry Pills */}
-        {meta && (
-          <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
-            <span className="px-2.5 py-1 rounded-full border border-border bg-card text-foreground font-medium">
-              {mmMdape?.toFixed(2)}% MdAPE <span className="text-muted-foreground">(multimodal)</span>
+        <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
+          {runtime && (
+            <span
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border font-medium ${
+                runtime.multimodal_available
+                  ? "border-positive/30 bg-positive/5 text-positive"
+                  : "border-border bg-card text-muted-foreground"
+              }`}
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  runtime.multimodal_available ? "bg-positive" : "bg-muted-foreground"
+                }`}
+              />
+              {runtime.label}
             </span>
-            <span className="px-2.5 py-1 rounded-full border border-border bg-card text-foreground font-medium">
-              {ttMdape?.toFixed(2)}% <span className="text-muted-foreground">(tabular+text)</span>
-            </span>
-            <span className="px-2.5 py-1 rounded-full border border-positive/30 bg-positive/5 text-positive font-medium">
-              {cov?.toFixed(1)}% conformal cov.
-            </span>
-          </div>
-        )}
+          )}
+          {meta && (
+            <>
+              <span className="px-2.5 py-1 rounded-full border border-border bg-card text-foreground font-medium">
+                {mmMdape?.toFixed(2)}% MdAPE <span className="text-muted-foreground">(multimodal)</span>
+              </span>
+              <span className="px-2.5 py-1 rounded-full border border-border bg-card text-foreground font-medium">
+                {ttMdape?.toFixed(2)}% <span className="text-muted-foreground">(tabular+text)</span>
+              </span>
+              <span className="px-2.5 py-1 rounded-full border border-positive/30 bg-positive/5 text-positive font-medium">
+                {cov?.toFixed(1)}% conformal cov.
+              </span>
+            </>
+          )}
+        </div>
       </div>
 
       {/* Mode segmented switch */}

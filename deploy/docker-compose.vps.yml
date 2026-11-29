@@ -1,0 +1,38 @@
+services:
+  ghent-avm:
+    build:
+      context: /srv/ghent-avm/app
+      dockerfile: deploy/Dockerfile.lite
+    container_name: ghent-avm
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5001:5001"
+    environment:
+      GHENT_HOST: "0.0.0.0"
+      GHENT_PORT: "5001"
+      GHENT_THREADS: "4"
+      GHENT_DISABLE_LIVE_VISION: "1"
+      GHENT_DISABLE_E5: "1"
+      # Optional: if your Mac is awake on Tailscale and listening on 100.76.158.42:5001,
+      # live /api/predict/url calls forward to your Mac for full multimodal + JEPA scoring.
+      GHENT_MAC_PROXY_URL: "http://100.76.158.42:5001"
+    volumes:
+      - /srv/ghent-avm/data/outputs:/app/outputs
+      - /srv/ghent-avm/data/external_data:/app/external_data:ro
+    mem_limit: 2g
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:5001/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: ghent-avm-tunnel
+    restart: unless-stopped
+    depends_on:
+      ghent-avm:
+        condition: service_healthy
+    command: tunnel --no-autoupdate --url http://ghent-avm:5001
+    mem_limit: 128m

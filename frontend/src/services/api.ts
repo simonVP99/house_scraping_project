@@ -1,4 +1,4 @@
-import type { PredictionResult, ManualPredictionResult } from "../types/prediction";
+import type { PredictionResult, ManualPredictionResult, RuntimeStatus } from "../types/prediction";
 import type { NeighbourhoodSummary, NeighbourhoodDetail, DashboardStats } from "../types/neighbourhood";
 import type { TodayDeal, LiveListing } from "../types/property";
 import type { EdaReport } from "../types/eda";
@@ -27,6 +27,8 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   getStats: () => fetchJson<DashboardStats>(`${BASE}/stats`),
+
+  getRuntimeStatus: () => fetchJson<RuntimeStatus>(`${BASE}/runtime-status`),
 
   getNeighbourhoods: () =>
     fetchJson<{ neighbourhoods: NeighbourhoodSummary[] }>(`${BASE}/neighbourhoods`)
@@ -105,6 +107,11 @@ export const api = {
     if (params?.min_delta_pct != null) qs.set("min_delta_pct", String(params.min_delta_pct));
     if (params?.below_band_only) qs.set("below_band_only", "true");
     if (params?.available_only) qs.set("available_only", "true");
+    if (params?.seller_type && params.seller_type !== "ALL") qs.set("seller_type", params.seller_type);
+    if (params?.min_dom_days && params.min_dom_days > 0) qs.set("min_dom_days", String(params.min_dom_days));
+    if (params?.expired_only) qs.set("expired_only", "true");
+    if (params?.relisted_only) qs.set("relisted_only", "true");
+    if (params?.include_outliers) qs.set("include_outliers", "true");
     if (params?.limit) qs.set("limit", String(params.limit));
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     return fetchJson<DealsResponse>(`${BASE}/deals${suffix}`);

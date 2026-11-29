@@ -419,13 +419,78 @@ function DossierBody({
                 </dd>
               </>
             )}
-            {av.seller_type && (
+            {(av.seller_class || av.seller_type) && (
               <>
-                <dt className="text-muted-foreground">Seller type</dt>
-                <dd className="text-right font-medium">{av.seller_type}</dd>
+                <dt className="text-muted-foreground">Seller</dt>
+                <dd className="text-right font-medium">
+                  {av.seller_class === "private"
+                    ? "Private seller (FSBO)"
+                    : av.seller_class === "notary_auction"
+                      ? "Notary / Public sale"
+                      : av.seller_class === "developer"
+                        ? "Property developer"
+                        : av.seller_type || av.seller_class}
+                </dd>
               </>
             )}
           </dl>
+          {av.timeline && av.timeline.episodes.length > 1 && !av.timeline.is_quarantined && (
+            <div className="pt-2 border-t border-border/60 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[10px] font-semibold uppercase tracking-wider text-warning">
+                  Parcel Relist Timeline ({av.timeline.total_episodes} episodes
+                  {av.timeline.total_pids > 1 ? ` · ${av.timeline.total_pids} IDs` : ""})
+                </p>
+                {av.timeline.cumulative_price_change_eur != null && av.timeline.cumulative_price_change_eur !== 0 && (
+                  <span
+                    className={`text-[10px] font-semibold tabular-nums ${
+                      av.timeline.cumulative_price_change_eur < 0 ? "text-positive" : "text-negative"
+                    }`}
+                  >
+                    {av.timeline.cumulative_price_change_eur < 0 ? "−" : "+"}
+                    {formatEurCompact(Math.abs(av.timeline.cumulative_price_change_eur))}
+                    {av.timeline.cumulative_price_change_pct != null
+                      ? ` (${av.timeline.cumulative_price_change_pct > 0 ? "+" : ""}${av.timeline.cumulative_price_change_pct.toFixed(1)}%)`
+                      : ""}
+                  </span>
+                )}
+              </div>
+              <div className="max-h-36 overflow-y-auto space-y-1 tabular-nums text-[11px]">
+                {av.timeline.episodes.map((ep, idx) => (
+                  <div
+                    key={`${ep.property_id}-${ep.first_seen}-${idx}`}
+                    className={`rounded px-2 py-1 border ${
+                      ep.is_current
+                        ? "bg-primary/6 border-primary/30"
+                        : "bg-muted/35 border-border/60"
+                    }`}
+                  >
+                    <div className="flex justify-between gap-2">
+                      <span className="font-medium text-foreground">
+                        {ep.first_seen} → {ep.last_seen}
+                        {ep.is_current ? " (this ID)" : ` · #${ep.property_id}`}
+                      </span>
+                      <span className="font-semibold text-foreground whitespace-nowrap">
+                        {ep.initial_price && ep.latest_price && ep.initial_price !== ep.latest_price
+                          ? `${formatEurCompact(ep.initial_price)} → ${formatEurCompact(ep.latest_price)}`
+                          : ep.latest_price
+                            ? formatEur(ep.latest_price)
+                            : "—"}
+                      </span>
+                    </div>
+                    <div className="flex justify-between gap-2 text-[10px] text-muted-foreground">
+                      <span className="truncate">{ep.agency || ep.seller_type || "Private / Unknown"}</span>
+                      <span className="whitespace-nowrap">
+                        {ep.duration_days}d
+                        {ep.gap_from_prev_days != null ? ` · +${ep.gap_from_prev_days}d gap` : ""}
+                        {ep.status === "under_option" ? " · Option" : ""}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           {av.price_history.length > 0 && (
             <div className="pt-1.5 border-t border-border/60 space-y-1">
               <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">

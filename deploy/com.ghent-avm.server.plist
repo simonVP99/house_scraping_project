@@ -26,10 +26,8 @@
   </array>
   <key>EnvironmentVariables</key>
   <dict>
-    <key>GHENT_HOST</key>
-    <string>127.0.0.1</string>
-    <key>GHENT_PORT</key>
-    <string>5001</string>
+    <key>GHENT_LISTEN</key>
+    <string>127.0.0.1:5001 100.76.158.42:5001</string>
     <key>GHENT_THREADS</key>
     <string>4</string>
     <key>PYTHONUNBUFFERED</key>

@@ -9,6 +9,8 @@ export interface Comparable {
   energy_label: string | null;
   age: number | null;
   price_per_sqm: number | null;
+  distance_m?: number | null;
+  date?: string | null;
 }
 
 export interface Differentiator {
@@ -94,10 +96,89 @@ export interface JepaDiagnostics {
   sub_scores: { axis: string; z: number }[];
 }
 
+export interface EnsembleMember {
+  key: string;
+  label: string;
+  description: string;
+  predicted_eur: number;
+  weight_pct: number;
+  delta_vs_ensemble_eur: number;
+}
+
+export interface EnsembleBreakdown {
+  members: EnsembleMember[];
+  min_eur: number;
+  max_eur: number;
+  spread_eur: number;
+  spread_pct: number;
+  ens_std_pct: number | null;
+  agreement: {
+    tier: "high" | "moderate" | "low";
+    label: string;
+    summary: string;
+  };
+}
+
+export interface ValuationPipelineStep {
+  stage: string;
+  active: boolean;
+  detail: string;
+}
+
+export interface ValuationNarrative {
+  headline: string;
+  why_bullets: string[];
+  pipeline_steps: ValuationPipelineStep[];
+}
+
+export interface EnvironmentSnapshot {
+  mobiscore?: number | null;
+  dist_center_km?: number | null;
+  dist_sint_pieters_km?: number | null;
+  dist_dampoort_km?: number | null;
+  dist_park_m?: number | null;
+  dist_school_m?: number | null;
+  dist_transit_m?: number | null;
+  transit_stops_400m?: number | null;
+  dist_water_m?: number | null;
+  no2_ugm3?: number | null;
+  pm25_ugm3?: number | null;
+  noise_day_db?: number | null;
+  noise_night_db?: number | null;
+  in_lez?: boolean | null;
+  in_kotzone?: boolean | null;
+  parking_zone?: string | null;
+  heritage_inventory?: boolean | null;
+  protected_monument?: boolean | null;
+  protected_townscape?: boolean | null;
+  heritage_count_150m?: number | null;
+  grb_footprint_m2?: number | null;
+  grb_parcel_m2?: number | null;
+  grb_open_plot_m2?: number | null;
+  grb_implied_floors?: number | null;
+  grb_detachment?: string | null;
+  sector_median_income?: number | null;
+  sector_pop_density?: number | null;
+  sp_idw_psqm_k15?: number | null;
+  sp_same_type_idw_psqm_k15?: number | null;
+  sp_type_wijk_psqm?: number | null;
+  sp_dist_10nn_m?: number | null;
+}
+
+export interface RuntimeStatus {
+  mode: "local_full" | "vps_hybrid" | "vps_lite";
+  label: string;
+  multimodal_available: boolean;
+  url_fetch_available: boolean;
+  mac_worker_online: boolean;
+}
+
 export interface PredictionResult {
   property: {
     property_id: string | null;
     address: string;
+    url?: string | null;
+    title?: string | null;
     price: number | null;
     livable_area: number | null;
     bedrooms: number | null;
@@ -107,6 +188,9 @@ export interface PredictionResult {
     property_type: string | null;
     property_subtype: string | null;
     neighbourhood: string | null;
+    latitude?: number | null;
+    longitude?: number | null;
+    photo_urls?: string[];
     regime?: PropertyRegime | null;
   };
   prediction: {
@@ -128,8 +212,14 @@ export interface PredictionResult {
     vision_shift_eur?: number | null;
     vision_shift_pct?: number | null;
     jepa?: JepaDiagnostics | null;
+    deflator?: number | null;
+    served_by?: "mac_full" | "vps_lite" | string;
+    used_e5?: boolean;
+    ensemble?: EnsembleBreakdown | null;
+    narrative?: ValuationNarrative | null;
     model_version?: string;
   };
+  environment?: EnvironmentSnapshot | null;
   form_data: Record<string, unknown>;
   comparables?: ComparablesData | null;
   context?: FeatureComparison[];

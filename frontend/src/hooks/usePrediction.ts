@@ -1,5 +1,14 @@
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { api } from "../services/api";
+
+export function useRuntimeStatus() {
+  return useQuery({
+    queryKey: ["runtime-status"],
+    queryFn: api.getRuntimeStatus,
+    staleTime: 60_000,
+    retry: 1,
+  });
+}
 
 export function useUrlPrediction() {
   return useMutation({ mutationFn: api.predictFromUrl });

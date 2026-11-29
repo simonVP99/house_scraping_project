@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import glob
+import json
 import math
 import os
-from datetime import date, timedelta
+import re
+from datetime import date, datetime, timedelta
+from typing import Any
 
 import pandas as pd
 
@@ -12,34 +15,277 @@ from api.config import PROJECT_DIR
 
 CACHE_CSV = os.path.join(PROJECT_DIR, "outputs", "today_predictions.csv")
 DATA_DIR = os.path.join(PROJECT_DIR, "data")
+CENSUS_PATH = os.path.join(PROJECT_DIR, "outputs", "market_census.jsonl.gz")
+RAW_META_PARQUET = os.path.join(PROJECT_DIR, "outputs", "property_data_full.parquet")
+MARKET_INSIGHTS_JSON = os.path.join(PROJECT_DIR, "outputs", "models", "production", "market_insights.json")
+_HTML_DATE_RE = re.compile(r"^full_source_(\d{8})\.html$", re.IGNORECASE)
+_DEFAULT_LIVE_WINDOW_DAYS = 14
+
+_NON_ASKING_PRICE_TYPES = frozenset({
+    "annuity_monthly_amount",
+    "annuity_lump_sum",
+    "group_sale",
+    "residential_monthly_rent",
+    "commercial_monthly_rent",
+    "commercial_sale",
+})
+
+
+def classify_seller_type(
+    *,
+    seller_type: Any = None,
+    immo_office_name: Any = None,
+    price_type: Any = None,
+    is_biddit_sale: Any = None,
+    is_public_sale: Any = None,
+) -> str:
+    """Strictly post-valuation seller classification (never an AVM feature).
+
+    Returns one of: ``'private'``, ``'notary_auction'``, ``'developer'``,
+    ``'agency'``, ``'company'``, ``'unknown'``.
+    """
+    st = str(seller_type or "").strip().upper()
+    pt = str(price_type or "").strip().lower()
+    office = str(immo_office_name or "").strip()
+    if office.lower() in ("nan", "none", "null"):
+        office = ""
+
+    def _is_true(v: Any) -> bool:
+        if isinstance(v, bool):
+            return v
+        if isinstance(v, (int, float)) and not (isinstance(v, float) and math.isnan(v)):
+            return bool(int(v))
+        if isinstance(v, str):
+            return v.strip().lower() in ("true", "1", "yes")
+        return False
+
+    if (
+        st == "NOTARY"
+        or _is_true(is_biddit_sale)
+        or _is_true(is_public_sale)
+        or pt == "first_session_with_reserve_price"
+    ):
+        return "notary_auction"
+
+    if st == "PRIVATE" and not office:
+        return "private"
+
+    if st == "PROPERTY_DEVELOPER":
+        return "developer"
+
+    if st in ("AGENCY", "REAL_ESTATE_AGENCY", "AGENCY_PAYING_WITH_OGONE") or office:
+        return "agency"
+
+    if st in ("COMPANY", "COMPANY_PAYING_WITH_OGONE"):
+        return "company"
+
+    if st == "PRIVATE":
+        return "private"
+
+    return "unknown"
+
+
+def compute_sanity_flags(
+    *,
+    asking_price: Any = None,
+    livable_area: Any = None,
+    delta_pct: Any = None,
+    price_type: Any = None,
+    seller_class: str | None = None,
+    is_biddit_sale: Any = None,
+    is_public_sale: Any = None,
+) -> list[str]:
+    """Identify degenerate/non-comparable ask rows (pipe-joined into ``sanity_flags``).
+
+    Rows are never deleted — callers default-filter them out while allowing
+    ``include_outliers=True`` to inspect them transparently.
+    """
+    flags: list[str] = []
+    pt = str(price_type or "").strip().lower()
+    if pt in _NON_ASKING_PRICE_TYPES:
+        flags.append("non_asking_price")
+
+    is_auction = (
+        seller_class == "notary_auction"
+        or pt == "first_session_with_reserve_price"
+        or bool(is_biddit_sale is True)
+        or bool(is_public_sale is True)
+    )
+    if is_auction:
+        flags.append("auction_opening_bid")
+
+    try:
+        area = float(livable_area) if livable_area is not None else float("nan")
+        if math.isfinite(area) and 0 < area < 25.0:
+            flags.append("micro_unit")
+    except (TypeError, ValueError):
+        pass
+
+    try:
+        ask = float(asking_price) if asking_price is not None else float("nan")
+        if math.isfinite(ask) and 0 < ask < 100_000.0:
+            flags.append("placeholder_price")
+    except (TypeError, ValueError):
+        pass
+
+    try:
+        dp = float(delta_pct) if delta_pct is not None else float("nan")
+        if math.isfinite(dp) and abs(dp) > 60.0:
+            flags.append("delta_implausible")
+    except (TypeError, ValueError):
+        pass
+
+    return flags
+
+
+def _compute_dom_days(
+    *,
+    publication_date: Any = None,
+    listing_duration_days: Any = None,
+    first_seen: Any = None,
+    ref_date: str | None = None,
+) -> int | None:
+    """Best-effort days-on-market: max of observed duration and age since publication_date."""
+    candidates: list[int] = []
+    try:
+        ld = float(listing_duration_days) if listing_duration_days is not None else float("nan")
+        if math.isfinite(ld) and ld >= 0:
+            candidates.append(int(round(ld)))
+    except (TypeError, ValueError):
+        pass
+
+    ref_ts = pd.to_datetime(ref_date, errors="coerce") if ref_date else pd.Timestamp.today()
+    if pd.isna(ref_ts):
+        ref_ts = pd.Timestamp.today()
+    ref_ts = ref_ts.tz_localize(None) if getattr(ref_ts, "tzinfo", None) else ref_ts
+
+    for col_val in (publication_date, first_seen):
+        if col_val is None or (isinstance(col_val, float) and math.isnan(col_val)):
+            continue
+        ts = pd.to_datetime(col_val, errors="coerce", utc=True)
+        if pd.notna(ts):
+            ts_naive = ts.tz_localize(None)
+            days = int((ref_ts - ts_naive).days)
+            if 0 <= days <= 1500:
+                candidates.append(days)
+
+    return max(candidates) if candidates else None
+
+
+_RAW_SELLER_META_CACHE: dict[str, dict[str, Any]] | None = None
+_AGENCY_BIAS_CACHE: dict[str, float] | None = None
+
+
+def _load_agency_bias_map(insights_path: str = MARKET_INSIGHTS_JSON) -> dict[str, float]:
+    """Map lowercased agency name -> median_premium_pct from market_insights.json."""
+    global _AGENCY_BIAS_CACHE
+    if _AGENCY_BIAS_CACHE is not None:
+        return _AGENCY_BIAS_CACHE
+    out: dict[str, float] = {}
+    if os.path.exists(insights_path):
+        try:
+            with open(insights_path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            for row in data.get("agency_audit") or []:
+                ag = str(row.get("agency") or "").strip().lower()
+                prem = row.get("median_premium_pct")
+                if ag and prem is not None:
+                    out[ag] = round(float(prem), 2)
+        except Exception:
+            pass
+    _AGENCY_BIAS_CACHE = out
+    return out
+
+
+def _load_raw_seller_meta(raw_parquet: str = RAW_META_PARQUET) -> dict[str, dict[str, Any]]:
+    """Cheap one-time per-pid lookup of seller/price_type/publication_date from property_data_full.parquet."""
+    global _RAW_SELLER_META_CACHE
+    if _RAW_SELLER_META_CACHE is not None:
+        return _RAW_SELLER_META_CACHE
+    out: dict[str, dict[str, Any]] = {}
+    if not os.path.exists(raw_parquet):
+        _RAW_SELLER_META_CACHE = out
+        return out
+    try:
+        cols = [
+            "property_id", "date_obtained", "seller_type", "immo_office_name",
+            "price_type", "is_biddit_sale", "is_public_sale", "publication_date",
+        ]
+        rdf = pd.read_parquet(raw_parquet, columns=cols)
+        rdf["property_id"] = rdf["property_id"].astype(str)
+        rdf["_dt"] = pd.to_datetime(rdf["date_obtained"], format="%d%m%Y", errors="coerce")
+        rdf = rdf.sort_values("_dt").drop_duplicates(subset=["property_id"], keep="last")
+        for r in rdf.to_dict(orient="records"):
+            pid = str(r["property_id"])
+            out[pid] = {
+                "seller_type": r.get("seller_type"),
+                "immo_office_name": r.get("immo_office_name"),
+                "price_type": r.get("price_type"),
+                "is_biddit_sale": r.get("is_biddit_sale"),
+                "is_public_sale": r.get("is_public_sale"),
+                "publication_date": r.get("publication_date"),
+            }
+    except Exception:
+        pass
+    _RAW_SELLER_META_CACHE = out
+    return out
+
+
+def _load_census_summary(census_path: str = CENSUS_PATH):
+    """Best-effort load of per-property lifecycle summary from market_census.jsonl.gz."""
+    try:
+        from market_census import summarize_census_lifecycle
+        return summarize_census_lifecycle(census_path)
+    except Exception:
+        return {}, None
 
 
 class LiveListingsService:
-    def __init__(self, prediction_service, data_loader):
+    def __init__(self, prediction_service, data_loader, auto_load: bool = True):
         self.prediction_service = prediction_service
         self.data_loader = data_loader
         self.listings_df = None
         self.date_used = None
-        self.load_or_generate()
+        if auto_load:
+            self.load_or_generate()
 
     def load_or_generate(self):
-        """Load from CSV cache if today's data exists, otherwise parse + predict."""
+        """Load from CSV cache if fresh, otherwise parse + predict (falling back to latest cache when no local HTML)."""
+        cached_df = None
+        cached_date = None
         if os.path.exists(CACHE_CSV):
-            df = pd.read_csv(CACHE_CSV)
-            if "date_obtained" in df.columns and len(df) > 0:
-                cached_date = str(df["date_obtained"].iloc[0])
-                if cached_date == str(date.today()):
-                    self.listings_df = df
-                    self.date_used = cached_date
-                    print(f"Live listings: loaded {len(df)} from cache ({cached_date})")
-                    return
+            try:
+                df = pd.read_csv(CACHE_CSV)
+                if "date_obtained" in df.columns and len(df) > 0:
+                    cached_df = df
+                    cached_date = str(df["date_obtained"].iloc[0])
+                    if cached_date == str(date.today()):
+                        self.listings_df = df
+                        self.date_used = cached_date
+                        print(f"Live listings: loaded {len(df)} from cache ({cached_date})")
+                        return
+            except Exception as e:
+                print(f"Live listings: failed reading cache {CACHE_CSV}: {e}")
 
         self._generate()
+        if (self.listings_df is None or len(self.listings_df) == 0) and cached_df is not None:
+            self.listings_df = cached_df
+            self.date_used = cached_date
+            print(f"Live listings: no local HTML scrape; using synced cache ({len(cached_df)} listings from {cached_date})")
 
     def refresh(self):
-        """Force re-parse + re-predict, ignoring cache."""
-        self._generate()
-        return {"count": len(self.listings_df), "date_used": self.date_used}
+        """Force re-parse + re-predict, or reload synced CSV cache when no local HTML files exist."""
+        html_files, _ = self._find_html_files()
+        if html_files:
+            self._generate()
+        elif os.path.exists(CACHE_CSV):
+            df = pd.read_csv(CACHE_CSV)
+            self.listings_df = df
+            self.date_used = str(df["date_obtained"].iloc[0]) if ("date_obtained" in df.columns and len(df) > 0) else None
+            print(f"Live listings: reloaded synced cache ({len(df)} listings, {self.date_used})")
+        else:
+            self._generate()
+        return {"count": len(self.listings_df) if self.listings_df is not None else 0, "date_used": self.date_used}
 
     def _generate(self):
         """Scan HTML files, parse with canonical `src/parser.py`, batch-score with Phase-7 bundle, cache CSV."""
@@ -99,6 +345,12 @@ class LiveListingsService:
                     "property_type": parsed.get("property_type"),
                     "latitude": parsed.get("latitude"),
                     "longitude": parsed.get("longitude"),
+                    "seller_type": parsed.get("seller_type"),
+                    "agency": parsed.get("immo_office_name"),
+                    "price_type": parsed.get("price_type"),
+                    "is_biddit_sale": parsed.get("is_biddit_sale"),
+                    "is_public_sale": parsed.get("is_public_sale"),
+                    "publication_date": parsed.get("publication_date"),
                 })
             except Exception:
                 parse_errors += 1
@@ -112,13 +364,56 @@ class LiveListingsService:
         pred_out = self.prediction_service.predict_batch_parsed(parsed_rows)
         feat_df = pred_out["feat_df"]
 
+        # Leak-free OOF lookup for any listing that was part of the training corpus:
+        # avoids full-fit memorization shrinking genuine deals by ~40%.
+        oof_lookup: dict[str, tuple[float, float]] = {}
+        adf = getattr(self.data_loader, "analytics_df", None) if self.data_loader is not None else None
+        if isinstance(adf, pd.DataFrame) and not adf.empty and "property_id" in adf.columns:
+            has_mm = "pred_mm_eur" in adf.columns
+            has_tt = "pred_tt_eur" in adf.columns
+            if has_mm or has_tt:
+                for _, orow in adf.iterrows():
+                    opid = str(orow["property_id"])
+                    p_mm = pd.to_numeric(orow.get("pred_mm_eur"), errors="coerce") if has_mm else float("nan")
+                    p_tt = pd.to_numeric(orow.get("pred_tt_eur"), errors="coerce") if has_tt else float("nan")
+                    best_oof = float(p_mm) if pd.notna(p_mm) and p_mm > 0 else (float(p_tt) if pd.notna(p_tt) and p_tt > 0 else None)
+                    if best_oof is not None:
+                        oof_lookup[opid] = (best_oof, 14.5 if (pd.notna(p_mm) and p_mm > 0) else 15.8)
+
+        oof_routed = 0
+        census_map, latest_census_iso = _load_census_summary()
         output_rows = []
         for i, meta in enumerate(meta_rows):
             predicted_eur = float(pred_out["predicted_eur"][i])
             low_eur = float(pred_out["low_eur"][i])
             high_eur = float(pred_out["high_eur"][i])
             hw_pct = float(pred_out["interval_halfwidth_pct"][i])
+            val_source = "live_inference"
+
+            oof_hit = oof_lookup.get(meta["property_id"])
+            if oof_hit is not None:
+                oof_pred, default_hw_pct = oof_hit
+                ratio = oof_pred / max(predicted_eur, 1.0)
+                predicted_eur = oof_pred
+                if low_eur > 0 and high_eur > 0 and ratio > 0:
+                    # Preserve heteroscedastic conformal half-width around the leak-free OOF point estimate
+                    low_eur = low_eur * ratio
+                    high_eur = high_eur * ratio
+                else:
+                    hw_frac = default_hw_pct / 100.0
+                    low_eur = predicted_eur / (1.0 + hw_frac)
+                    high_eur = predicted_eur * (1.0 + hw_frac)
+                    hw_pct = default_hw_pct
+                val_source = "oof_holdout"
+                oof_routed += 1
+
+            # If census captured an even newer asking price (e.g. price cut detected on search page),
+            # use it so delta & price-cut badges stay immediately up to date!
+            cinfo = census_map.get(meta["property_id"])
             asking_eur = meta["asking_price_eur"]
+            if cinfo and cinfo.get("latest_price"):
+                asking_eur = float(cinfo["latest_price"])
+
             delta_eur = predicted_eur - asking_eur
             delta_pct = (delta_eur / asking_eur * 100.0) if asking_eur else 0.0
             if asking_eur < low_eur:
@@ -136,7 +431,7 @@ class LiveListingsService:
             if not nbh and meta["latitude"] and meta["longitude"] and self.data_loader:
                 nbh = self.data_loader.get_neighbourhood_spatial(float(meta["latitude"]), float(meta["longitude"]))
 
-            output_rows.append({
+            row_out = {
                 "property_id": meta["property_id"],
                 "address": meta["address"],
                 "url": meta["url"],
@@ -155,30 +450,87 @@ class LiveListingsService:
                 "property_type": meta["property_type"],
                 "neighbourhood": nbh,
                 "date_obtained": iso_date,
+                "valuation_source": val_source,
+                "seller_type": meta.get("seller_type"),
+                "agency": meta.get("agency"),
+                "price_type": meta.get("price_type"),
+                "is_biddit_sale": meta.get("is_biddit_sale"),
+                "is_public_sale": meta.get("is_public_sale"),
+                "publication_date": meta.get("publication_date"),
                 "source": "live",
-            })
+            }
+            if cinfo:
+                row_out.update({
+                    "first_seen": cinfo["first_seen"],
+                    "last_seen": cinfo["last_seen"],
+                    "days_since_last_seen": cinfo["days_since_last_seen"],
+                    "latest_scrape_date": latest_census_iso or iso_date,
+                    "listing_duration_days": cinfo["listing_duration_days"],
+                    "had_price_cut": cinfo["had_price_cut"],
+                    "price_cut_eur": cinfo["price_cut_eur"],
+                    "price_cut_pct": cinfo["price_cut_pct"],
+                    "is_under_option": cinfo["is_under_option"],
+                    "availability_status": cinfo["availability_status"],
+                })
+            elif census_map:
+                # We have a full-Ghent census from today, and this older HTML listing is NOT in it
+                # -> it was removed / sold / out-of-Ghent since its HTML was scraped.
+                row_out.update({
+                    "latest_scrape_date": latest_census_iso or iso_date,
+                    "had_price_cut": False,
+                    "is_under_option": False,
+                    "availability_status": "likely_gone",
+                })
+            output_rows.append(row_out)
 
         self.listings_df = pd.DataFrame(output_rows)
         os.makedirs(os.path.dirname(CACHE_CSV), exist_ok=True)
         self.listings_df.to_csv(CACHE_CSV, index=False)
-        print(f"Live listings: scored & cached {len(self.listings_df)} listings ({iso_date})")
+        print(
+            f"Live listings: scored & cached {len(self.listings_df)} listings ({iso_date}; "
+            f"{oof_routed} OOF-holdout, {len(self.listings_df) - oof_routed} unseen live)"
+        )
 
-    def _find_html_files(self):
-        """Find HTML files from today or the most recent date within the last 7 days."""
+    def _find_html_files(self, window_days: int = _DEFAULT_LIVE_WINDOW_DAYS, data_dir: str | None = None):
+        """Find scraped HTML files from the rolling last ``window_days`` days (latest file per property).
+
+        Supports both the canonical scraper layout ``data/<pid>/full_source_<DDMMYYYY>.html``
+        and the legacy nested layout ``data/*/*/<pid>_<DDMMYYYY>.html``.
+        """
+        root = data_dir or DATA_DIR
+        if not os.path.isdir(root):
+            return [], None
+
         today = date.today()
-        for days_ago in range(7):
+        seen: dict[str, str] = {}
+        latest_tag: str | None = None
+
+        # Scan newest date first so each property keeps its freshest HTML across the rolling window
+        for days_ago in range(window_days):
             d = today - timedelta(days=days_ago)
             date_tag = d.strftime("%d%m%Y")
-            pattern = os.path.join(DATA_DIR, "*", "*", f"*_{date_tag}.html")
-            matches = glob.glob(pattern)
-            if matches:
-                seen = {}
-                for path in matches:
-                    basename = os.path.basename(path)
-                    pid = basename.rsplit("_", 1)[0]
+
+            canonical_matches = glob.glob(os.path.join(root, "*", f"full_source_{date_tag}.html"))
+            for path in canonical_matches:
+                pid = os.path.basename(os.path.dirname(path))
+                if pid.isdigit() and pid not in seen:
                     seen[pid] = path
-                return [(path, pid) for pid, path in seen.items()], date_tag
-        return [], None
+                    if latest_tag is None:
+                        latest_tag = date_tag
+
+            # Backward compatibility with legacy nested layout
+            legacy_matches = glob.glob(os.path.join(root, "*", "*", f"*_{date_tag}.html"))
+            for path in legacy_matches:
+                basename = os.path.basename(path)
+                pid = basename.rsplit("_", 1)[0]
+                if pid.isdigit() and pid not in seen:
+                    seen[pid] = path
+                    if latest_tag is None:
+                        latest_tag = date_tag
+
+        if not seen:
+            return [], None
+        return [(path, pid) for pid, path in seen.items()], latest_tag
 
     def get_listings(self, neighbourhood=None):
         """Return list of live listing dicts, optionally filtered by neighbourhood."""
@@ -224,6 +576,11 @@ class LiveListingsService:
         min_delta_pct: float | None = None,
         below_band_only: bool = False,
         available_only: bool = False,
+        seller_type: str | None = None,
+        min_dom_days: int | None = None,
+        expired_only: bool = False,
+        relisted_only: bool = False,
+        include_outliers: bool = False,
         limit: int = 200,
     ) -> dict:
         """City-wide deal feed: uses live scraped listings when fresh, otherwise falls back
@@ -245,6 +602,31 @@ class LiveListingsService:
             df = self.listings_df.copy()
             source = "live_scrape"
             date_used = self.date_used
+
+            # Overlay freshest census lifecycle fields if available (days on market, price cuts, under option, gone)
+            census_map, latest_census_iso = _load_census_summary()
+            if census_map and "property_id" in df.columns:
+                pids_str = df["property_id"].astype(str)
+                for col, key in (
+                    ("first_seen", "first_seen"),
+                    ("last_seen", "last_seen"),
+                    ("days_since_last_seen", "days_since_last_seen"),
+                    ("listing_duration_days", "listing_duration_days"),
+                    ("had_price_cut", "had_price_cut"),
+                    ("price_cut_eur", "price_cut_eur"),
+                    ("price_cut_pct", "price_cut_pct"),
+                    ("is_under_option", "is_under_option"),
+                    ("availability_status", "availability_status"),
+                ):
+                    mapped = pids_str.map(lambda p, _k=key: census_map[p][_k] if p in census_map else None)
+                    if col in df.columns:
+                        df[col] = mapped.combine_first(df[col])
+                    else:
+                        df[col] = mapped
+                if latest_census_iso:
+                    df["latest_scrape_date"] = latest_census_iso
+                    date_used = max(str(date_used or ""), latest_census_iso)
+
             if "band_position" not in df.columns and {"asking_price", "low_eur", "high_eur"}.issubset(df.columns):
                 df["band_position"] = df.apply(
                     lambda r: (
@@ -258,6 +640,18 @@ class LiveListingsService:
                 df["last_seen"] = self.date_used
                 df["days_since_last_seen"] = 0
                 df["latest_scrape_date"] = self.date_used
+            else:
+                df["availability_status"] = df["availability_status"].fillna("active_recent")
+                if "days_since_last_seen" not in df.columns:
+                    df["days_since_last_seen"] = 0
+                else:
+                    df["days_since_last_seen"] = df["days_since_last_seen"].fillna(0)
+                if "last_seen" not in df.columns:
+                    df["last_seen"] = self.date_used
+                else:
+                    df["last_seen"] = df["last_seen"].fillna(self.date_used)
+                if "latest_scrape_date" not in df.columns:
+                    df["latest_scrape_date"] = date_used
         else:
             source = "corpus_full" if include_archive else "corpus_recent"
             date_used = None
@@ -413,6 +807,129 @@ class LiveListingsService:
                 "source": source,
             })
 
+        # --- Post-valuation enrichment (Issues #26 & #27) ---
+        # Strictly downstream of Phase-7 predictions (agency_blind=true invariant intact).
+        raw_meta = _load_raw_seller_meta()
+        agency_bias = _load_agency_bias_map()
+        try:
+            from api.timelines import get_timeline_index
+            tl_index = get_timeline_index()
+        except Exception:
+            tl_index = None
+
+        seller_classes: list[str] = []
+        raw_seller_types: list[str | None] = []
+        agency_names: list[str | None] = []
+        agency_biases: list[float | None] = []
+        dom_days_list: list[int | None] = []
+        recently_expired_list: list[bool] = []
+        sanity_flags_list: list[str | None] = []
+        is_flagged_list: list[bool] = []
+        is_relisted_list: list[bool] = []
+        relist_count_list: list[int] = []
+        total_episodes_list: list[int] = []
+        cum_cut_eur_list: list[int | None] = []
+        cum_cut_pct_list: list[float | None] = []
+        tl_first_seen_list: list[str | None] = []
+        agency_switches_list: list[int] = []
+
+        for r in df.to_dict(orient="records"):
+            pid = str(r.get("property_id") or "")
+            rm = raw_meta.get(pid) or {}
+
+            st = r.get("seller_type")
+            if st is None or (isinstance(st, float) and math.isnan(st)):
+                st = rm.get("seller_type")
+            ag = r.get("agency")
+            if ag is None or (isinstance(ag, float) and math.isnan(ag)) or str(ag).strip() == "":
+                ag = rm.get("immo_office_name")
+            if isinstance(ag, float) and math.isnan(ag):
+                ag = None
+            pt = r.get("price_type")
+            if pt is None or (isinstance(pt, float) and math.isnan(pt)):
+                pt = rm.get("price_type")
+            biddit = r.get("is_biddit_sale") if "is_biddit_sale" in r else rm.get("is_biddit_sale")
+            pub_sale = r.get("is_public_sale") if "is_public_sale" in r else rm.get("is_public_sale")
+            pub_date = r.get("publication_date") if "publication_date" in r else rm.get("publication_date")
+
+            s_class = classify_seller_type(
+                seller_type=st,
+                immo_office_name=ag,
+                price_type=pt,
+                is_biddit_sale=biddit,
+                is_public_sale=pub_sale,
+            )
+            seller_classes.append(s_class)
+            raw_seller_types.append(str(st).strip() if st and not (isinstance(st, float) and math.isnan(st)) else None)
+            ag_clean = str(ag).strip() if ag and str(ag).strip().lower() not in ("nan", "none", "null") else None
+            agency_names.append(ag_clean)
+            agency_biases.append(agency_bias.get(ag_clean.lower()) if ag_clean else None)
+
+            dom = _compute_dom_days(
+                publication_date=pub_date,
+                listing_duration_days=r.get("listing_duration_days"),
+                first_seen=r.get("first_seen"),
+                ref_date=str(r.get("latest_scrape_date") or date_used or "") or None,
+            )
+
+            tl_sum = tl_index.get_summary_for_pid(pid) if tl_index is not None else None
+            if tl_sum and tl_sum.get("timeline_span_days") is not None:
+                # True market age across relist episodes if larger than single-pid DOM
+                span_d = int(tl_sum["timeline_span_days"])
+                if dom is None or span_d > dom:
+                    dom = span_d
+
+            dom_days_list.append(dom)
+
+            avail = str(r.get("availability_status") or "")
+            is_opt_row = bool(r.get("is_under_option") is True)
+            recently_expired_list.append(avail == "likely_gone" and not is_opt_row)
+
+            s_flags = compute_sanity_flags(
+                asking_price=r.get("asking_price"),
+                livable_area=r.get("livable_area"),
+                delta_pct=r.get("delta_pct"),
+                price_type=pt,
+                seller_class=s_class,
+                is_biddit_sale=biddit,
+                is_public_sale=pub_sale,
+            )
+            sanity_flags_list.append("|".join(s_flags) if s_flags else None)
+            is_flagged_list.append(len(s_flags) > 0)
+
+            if tl_sum:
+                is_relisted_list.append(bool(tl_sum.get("is_relisted")))
+                relist_count_list.append(int(tl_sum.get("relist_count") or 0))
+                total_episodes_list.append(int(tl_sum.get("total_episodes") or 1))
+                cum_cut_eur_list.append(tl_sum.get("cumulative_price_cut_eur"))
+                cum_cut_pct_list.append(tl_sum.get("cumulative_price_cut_pct"))
+                tl_first_seen_list.append(tl_sum.get("timeline_first_seen"))
+                agency_switches_list.append(int(tl_sum.get("agency_switches") or 0))
+            else:
+                is_relisted_list.append(False)
+                relist_count_list.append(0)
+                total_episodes_list.append(1)
+                cum_cut_eur_list.append(None)
+                cum_cut_pct_list.append(None)
+                tl_first_seen_list.append(None)
+                agency_switches_list.append(0)
+
+        df["seller_class"] = seller_classes
+        df["seller_type"] = raw_seller_types
+        df["agency"] = agency_names
+        df["agency_overpricing_bias_pct"] = agency_biases
+        df["dom_days"] = dom_days_list
+        df["recently_expired"] = recently_expired_list
+        df["sanity_flags"] = sanity_flags_list
+        df["is_outlier_flagged"] = is_flagged_list
+        df["is_relisted"] = is_relisted_list
+        df["relist_count"] = relist_count_list
+        df["total_episodes"] = total_episodes_list
+        df["cumulative_price_cut_eur"] = cum_cut_eur_list
+        df["cumulative_price_cut_pct"] = cum_cut_pct_list
+        df["timeline_first_seen"] = tl_first_seen_list
+        df["agency_switches"] = agency_switches_list
+
         # Apply user filters
         def _norm(s):
             return str(s).lower().replace("_", " ").replace("-", " ").replace("–", " ").strip()
@@ -490,6 +1007,29 @@ class LiveListingsService:
         if available_only and "availability_status" in df.columns:
             df = df[df["availability_status"].isin(["active_recent", "seen_recently"])]
 
+        if seller_type and seller_type.lower() not in ("all", "any"):
+            target_st = seller_type.strip().lower()
+            if target_st in ("fsbo", "private_seller"):
+                target_st = "private"
+            elif target_st in ("notary", "auction", "public_sale"):
+                target_st = "notary_auction"
+            df = df[df["seller_class"].astype(str).str.lower() == target_st]
+
+        if min_dom_days is not None and min_dom_days > 0:
+            df = df[pd.to_numeric(df["dom_days"], errors="coerce").fillna(-1) >= min_dom_days]
+
+        if expired_only:
+            df = df[df["recently_expired"].fillna(False).astype(bool)]
+
+        if relisted_only:
+            df = df[df["is_relisted"].fillna(False).astype(bool)]
+
+        n_outliers_hidden = 0
+        if not include_outliers and "is_outlier_flagged" in df.columns:
+            outlier_mask = df["is_outlier_flagged"].fillna(False).astype(bool)
+            n_outliers_hidden = int(outlier_mask.sum())
+            df = df[~outlier_mask]
+
         df = df.sort_values("delta_pct", ascending=False)
         total_matched = len(df)
         records = df.head(max(1, min(int(limit), 500))).to_dict(orient="records")
@@ -500,6 +1040,7 @@ class LiveListingsService:
         return {
             "deals": records,
             "total": total_matched,
+            "outliers_hidden": n_outliers_hidden,
             "source": source,
             "date_used": date_used,
         }

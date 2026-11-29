@@ -32,11 +32,17 @@ def main() -> None:
     host = os.environ.get("GHENT_HOST", "127.0.0.1")
     port = int(os.environ.get("GHENT_PORT", "5001"))
     threads = int(os.environ.get("GHENT_THREADS", "4"))
+    # Support comma-separated host:port or multiple listen addresses (e.g. "127.0.0.1:5001 100.76.158.42:5001")
+    listen = os.environ.get("GHENT_LISTEN", "").strip()
 
     try:
         from waitress import serve
-        print(f"Serving Ghent RE Intelligence (Waitress WSGI, {threads} threads) on http://{host}:{port}", flush=True)
-        serve(application, host=host, port=port, threads=threads)
+        if listen:
+            print(f"Serving Ghent RE Intelligence (Waitress WSGI, {threads} threads) on {listen}", flush=True)
+            serve(application, listen=listen, threads=threads)
+        else:
+            print(f"Serving Ghent RE Intelligence (Waitress WSGI, {threads} threads) on http://{host}:{port}", flush=True)
+            serve(application, host=host, port=port, threads=threads)
     except ImportError:
         print("waitress not installed; falling back to Flask threaded server", flush=True)
         application.run(host=host, port=port, debug=False, threaded=True, use_reloader=False)

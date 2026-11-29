@@ -371,8 +371,26 @@ class DataLoader:
                 return name
         return None
 
+    def get_neighbourhood_centroid(self, name: str):
+        """Return (lat, lon) centroid for a neighbourhood name (for neighbourhood-only manual valuations)."""
+        if not name:
+            return None
+        target_alnum = "".join(ch for ch in str(name).lower() if ch.isalnum())
+        for poly, poly_name in self.neighbourhood_polygons:
+            norm = "".join(ch for ch in str(poly_name).lower() if ch.isalnum())
+            if norm == target_alnum:
+                c = poly.centroid
+                return (float(c.y), float(c.x))
+        # Fallback to median lat/lon from analytics_df
+        if self.analytics_df is not None and "neighbourhood" in self.analytics_df.columns:
+            df_keys = self.analytics_df["neighbourhood"].astype(str).str.lower().str.replace(r"[^a-z0-9]", "", regex=True)
+            sub = self.analytics_df[df_keys == target_alnum]
+            if len(sub) > 0 and sub["latitude"].notna().any() and sub["longitude"].notna().any():
+                return (float(sub["latitude"].median()), float(sub["longitude"].median()))
+        return None
+
     def find_comparables(self, prop):
-        """Find similar properties and compute how the subject differs from them."""
+        """Find similar properties (combining specs, spatial proximity, and recency) and compute differentiators."""
         df = self.analytics_df
         if df is None or len(df) == 0:
             return None
@@ -380,14 +398,37 @@ class DataLoader:
         nbh = prop.get("neighbourhood")
         nbh_norm = nbh.replace(" ", "").replace("-", "_") if nbh else None
 
-        # Filter to same neighbourhood, fall back to same postal code
-        candidates = df[df["neighbourhood"] == nbh_norm] if nbh_norm else pd.DataFrame()
+        # Filter to same neighbourhood (fuzzy alphanumeric match handles Brugse_Poort_-_Rooigem vs BrugsePoort_Rooigem)
+        candidates = pd.DataFrame()
+        if nbh_norm and "neighbourhood" in df.columns:
+            candidates = df[df["neighbourhood"] == nbh_norm]
+            if len(candidates) < 5:
+                key_target = "".join(ch for ch in str(nbh).lower() if ch.isalnum())
+                df_keys = df["neighbourhood"].astype(str).str.lower().str.replace(r"[^a-z0-9]", "", regex=True)
+                candidates = df[df_keys == key_target]
         if len(candidates) < 5:
             pc = prop.get("postal_code")
             if pc:
                 candidates = df[df["postal_code"].astype(str) == str(pc)]
+        if len(candidates) < 3 and prop.get("latitude") is not None and prop.get("longitude") is not None:
+            try:
+                lat0, lon0 = float(prop["latitude"]), float(prop["longitude"])
+                dlat = (df["latitude"].astype(float) - lat0) * 111_320.0
+                dlon = (df["longitude"].astype(float) - lon0) * (111_320.0 * math.cos(math.radians(lat0)))
+                d_all = np.sqrt(dlat ** 2 + dlon ** 2)
+                candidates = df.loc[d_all.nsmallest(60).index]
+            except (TypeError, ValueError):
+                pass
         if len(candidates) < 3:
             return None
+
+        # Exclude the exact subject listing if it is already in the corpus
+        subj_pid = str(prop.get("property_id") or "").strip()
+        if subj_pid and "property_id" in candidates.columns:
+            pid_series = candidates["property_id"].astype(str).str.replace(r"\.0$", "", regex=True)
+            filtered = candidates[pid_series != subj_pid]
+            if len(filtered) >= 3:
+                candidates = filtered
 
         area = prop.get("livable_area")
         beds = prop.get("number_of_bedrooms")
@@ -395,23 +436,25 @@ class DataLoader:
         condition = prop.get("building_condition")
         energy = prop.get("energy_label")
         asking = prop.get("price")
+        subj_lat = prop.get("latitude")
+        subj_lon = prop.get("longitude")
 
-        # Similarity scoring
+        # Similarity scoring (specs + proximity + recency)
         scores = pd.Series(0.0, index=candidates.index)
 
         if area and "livable_area" in candidates.columns:
             area_diff = (candidates["livable_area"] - area).abs() / max(area, 1)
-            scores += (1 - area_diff.clip(upper=1)) * 3
+            scores += (1 - area_diff.clip(upper=1)) * 3.0
 
         if beds is not None and "number_of_bedrooms" in candidates.columns:
             bed_diff = (candidates["number_of_bedrooms"] - beds).abs()
-            scores += (bed_diff <= 1).astype(float) * 2
+            scores += (bed_diff <= 1).astype(float) * 2.0
 
         if "property_type_HOUSE" in candidates.columns:
-            scores += (candidates["property_type_HOUSE"].astype(int) == int(ptype)).astype(float) * 2
+            scores += (candidates["property_type_HOUSE"].astype(int) == int(ptype)).astype(float) * 2.5
 
         if condition and "building_condition" in candidates.columns:
-            scores += (candidates["building_condition"] == condition).astype(float)
+            scores += (candidates["building_condition"] == condition).astype(float) * 1.2
 
         if energy and "energy_label" in candidates.columns:
             energy_order = ["A++", "A+", "A", "B", "C", "D", "E", "F", "G"]
@@ -423,6 +466,28 @@ class DataLoader:
                     return 0.0
                 scores += candidates["energy_label"].apply(_energy_sim)
 
+        # Spatial proximity bonus (Haversine approximation in meters, Ghent lat ~51.05°)
+        dist_m_series = pd.Series(np.nan, index=candidates.index)
+        if subj_lat is not None and subj_lon is not None and "latitude" in candidates.columns and "longitude" in candidates.columns:
+            try:
+                lat0 = float(subj_lat)
+                lon0 = float(subj_lon)
+                dlat_m = (candidates["latitude"].astype(float) - lat0) * 111_320.0
+                dlon_m = (candidates["longitude"].astype(float) - lon0) * (111_320.0 * math.cos(math.radians(lat0)))
+                dist_m_series = np.sqrt(dlat_m ** 2 + dlon_m ** 2)
+                # Up to +2.0 points for properties within 0–1500m
+                scores += (1.0 - (dist_m_series / 1500.0).clip(lower=0.0, upper=1.0)).fillna(0.0) * 2.0
+            except (TypeError, ValueError):
+                pass
+
+        # Recency bonus (up to +1.5 points for listings from the last 12 months)
+        if "date_obtained" in candidates.columns:
+            dt_parsed = pd.to_datetime(candidates["date_obtained"], errors="coerce")
+            max_dt = dt_parsed.max()
+            if pd.notna(max_dt):
+                age_days = (max_dt - dt_parsed).dt.days.clip(lower=0)
+                scores += (1.0 - (age_days / 1100.0).clip(lower=0.0, upper=1.0)).fillna(0.0) * 1.5
+
         top = scores.nlargest(12).index
         result_df = candidates.loc[top]
 
@@ -433,13 +498,17 @@ class DataLoader:
             "latitude": "latitude", "longitude": "longitude",
         }
         properties = []
-        for _, row in result_df.iterrows():
+        for idx_row, row in result_df.iterrows():
             p = {}
             for src, dst in cols.items():
                 v = row.get(src)
                 p[dst] = None if (isinstance(v, float) and (math.isnan(v) or math.isinf(v))) else v
             p["price_eur"] = round(float(row["price"]) * 1000) if pd.notna(row.get("price")) else None
             p["price_per_sqm"] = round(row["price"] * 1000 / row["livable_area"]) if row.get("livable_area") else None
+            dm = dist_m_series.loc[idx_row] if idx_row in dist_m_series.index else np.nan
+            p["distance_m"] = int(round(float(dm))) if pd.notna(dm) and np.isfinite(dm) else None
+            raw_dt = row.get("date_obtained")
+            p["date"] = str(raw_dt)[:10] if pd.notna(raw_dt) else None
             pid = row.get("property_id")
             if pd.notna(pid):
                 pid = str(int(pid)) if isinstance(pid, float) else str(pid)

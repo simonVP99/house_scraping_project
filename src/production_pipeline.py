@@ -778,10 +778,44 @@ class ProductionFeaturePipeline:
         meta['txt_tab_plus_text_psqm'] = (meta['tab_anchor_log_psqm'] + meta['txt_super_tabresid']).astype(np.float32)
         meta['txt_tfidf_minus_e5l_psqm'] = (meta['txt_tfidf_a2_psqm'] - meta['txt_e5l_a5_psqm']).astype(np.float32)
 
+        # Neutralize empty-text artifacts: when a row has no listing description (e.g. Manual Entry),
+        # Ridge models evaluated on empty TF-IDF / zero E5 produce non-zero intercepts that add ~€10k
+        # of artificial drift. Anchor empty-text rows to the structured tabular anchor with 0 residual.
+        has_text_mask = np.array([len(t.strip('. ')) > 3 for t in texts], dtype=bool)
+        if not has_text_mask.all():
+            no_txt = ~has_text_mask
+            area_arr = np.maximum(pd.to_numeric(feat_base['livable_area'], errors='coerce').fillna(100.0).to_numpy(np.float32), 10.0)
+            anchor_log_price = (tab_hat + np.log(area_arr)).astype(np.float32)
+            for k in ('txt_tfidf_a2_psqm', 'txt_tfidf_a14_psqm', 'txt_tfidf_huber_psqm', 'txt_e5l_a5_psqm', 'txt_blend_psqm', 'txt_tab_plus_text_psqm'):
+                meta[k][no_txt] = tab_hat[no_txt]
+            for k in ('txt_tfidf_a2_price', 'txt_e5l_a5_price'):
+                meta[k][no_txt] = anchor_log_price[no_txt]
+            for k in ('txt_tfidf_tabresid', 'txt_tfidf_spresid', 'txt_e5l_tabresid', 'txt_super_tabresid', 'txt_tfidf_minus_e5l_psqm'):
+                meta[k][no_txt] = 0.0
+            # Neutralize listing-shell metadata (missing Immoweb section flags / zero description_length)
+            # on manual rows so absent Immoweb chrome doesn't penalize or inflate the valuation.
+            if 'section_exterior' in feat_base.columns:
+                val_ext = True if pd.api.types.is_bool_dtype(feat_base['section_exterior']) else 1.0
+                feat_base.loc[no_txt, 'section_exterior'] = val_ext
+            if 'sections_filled_count' in feat_base.columns:
+                feat_base.loc[no_txt, 'sections_filled_count'] = float(self.preproc_artifacts.numeric_medians.get('sections_filled_count', 7.0))
+            if 'description_length' in feat_base.columns:
+                feat_base.loc[no_txt, 'description_length'] = 850.0
+            if 'picture_count' in feat_base.columns:
+                med_pics = float(self.preproc_artifacts.numeric_medians.get('picture_count', 18.0))
+                feat_base.loc[no_txt, 'picture_count'] = med_pics
+                if 'pictures_per_bedroom' in feat_base.columns:
+                    beds_arr = np.maximum(pd.to_numeric(feat_base['number_of_bedrooms'], errors='coerce').fillna(2.5).to_numpy(np.float32), 1.0)
+                    feat_base.loc[no_txt, 'pictures_per_bedroom'] = med_pics / beds_arr[no_txt]
+
         pe = self.pca_e5l.transform(e5l).astype(np.float32)
+        if not has_text_mask.all():
+            pe[~has_text_mask] = 0.0
         for j in range(24):
             meta[f'e5l_pca_{j}'] = pe[:, j]
         st = self.svd_tfidf.transform(X_tf).astype(np.float32)
+        if not has_text_mask.all():
+            st[~has_text_mask] = 0.0
         for j in range(16):
             meta[f'tfidf_svd_{j}'] = st[:, j]
 
@@ -1160,11 +1194,75 @@ class ProductionBundle:
     def load(cls, prod_dir: str = DEFAULT_PROD_DIR, load_multimodal: bool = True) -> 'ProductionBundle':
         # Import torch FIRST on Apple Silicon to prevent OpenMP segfault with lightgbm/catboost!
         import torch  # noqa: F401
+        import torch.storage
 
-        pipeline = joblib.load(os.path.join(prod_dir, 'feature_pipeline.joblib'))
-        tabtxt = joblib.load(os.path.join(prod_dir, 'track_tabular_text.joblib'))
-        mm_path = os.path.join(prod_dir, 'track_multimodal.joblib')
-        multimodal = joblib.load(mm_path) if (load_multimodal and os.path.exists(mm_path)) else None
+        # Cross-platform fix: TabM checkpoints saved on Apple Silicon MPS serialize storages
+        # tagged with device='mps', which raises on CPU-only Linux hosts unless mapped to CPU.
+        orig_load_from_bytes = torch.storage._load_from_bytes
+        use_cpu_remap = not (hasattr(torch.backends, 'mps') and torch.backends.mps.is_available())
+
+        if use_cpu_remap:
+            import io
+
+            def _cpu_load_from_bytes(b):
+                return torch.load(io.BytesIO(b), map_location='cpu', weights_only=False)
+
+            torch.storage._load_from_bytes = _cpu_load_from_bytes
+
+        try:
+            pipeline = joblib.load(os.path.join(prod_dir, 'feature_pipeline.joblib'))
+            tabtxt = joblib.load(os.path.join(prod_dir, 'track_tabular_text.joblib'))
+            mm_path = os.path.join(prod_dir, 'track_multimodal.joblib')
+            multimodal = joblib.load(mm_path) if (load_multimodal and os.path.exists(mm_path)) else None
+        finally:
+            if use_cpu_remap:
+                torch.storage._load_from_bytes = orig_load_from_bytes
+
+        if use_cpu_remap:
+            def _scrub_mps(obj, seen: set[int] | None = None, depth: int = 0) -> None:
+                if seen is None:
+                    seen = set()
+                oid = id(obj)
+                if oid in seen or depth > 8:
+                    return
+                seen.add(oid)
+                if isinstance(obj, dict):
+                    for k, v in list(obj.items()):
+                        if isinstance(v, torch.device) and v.type == 'mps':
+                            obj[k] = torch.device('cpu')
+                        elif k in ('device', 'device_') and isinstance(v, str) and v.startswith('mps'):
+                            obj[k] = 'cpu'
+                        else:
+                            _scrub_mps(v, seen, depth + 1)
+                elif isinstance(obj, list):
+                    for i, v in enumerate(obj):
+                        if isinstance(v, torch.device) and v.type == 'mps':
+                            obj[i] = torch.device('cpu')
+                        else:
+                            _scrub_mps(v, seen, depth + 1)
+                elif isinstance(obj, tuple):
+                    for v in obj:
+                        _scrub_mps(v, seen, depth + 1)
+                elif hasattr(obj, '__dict__'):
+                    for k, v in list(vars(obj).items()):
+                        if isinstance(v, torch.device) and v.type == 'mps':
+                            setattr(obj, k, torch.device('cpu'))
+                        elif k in ('device', 'device_') and isinstance(v, str) and v.startswith('mps'):
+                            setattr(obj, k, 'cpu')
+                        else:
+                            _scrub_mps(v, seen, depth + 1)
+
+            for track in (tabtxt, multimodal):
+                if track is None:
+                    continue
+                for m in list(getattr(track, 'tabm_price_models', [])) + list(getattr(track, 'tabm_psqm_models', [])):
+                    _scrub_mps(m)
+                    if hasattr(m, 'model_') and hasattr(m.model_, 'to'):
+                        try:
+                            m.model_.to('cpu')
+                        except Exception:
+                            pass
+
         meta_path = os.path.join(prod_dir, 'metadata.json')
         metadata = json.load(open(meta_path)) if os.path.exists(meta_path) else {}
         return cls(pipeline=pipeline, tabular_text=tabtxt, multimodal=multimodal, metadata=metadata)
@@ -1182,8 +1280,9 @@ class ProductionBundle:
             raw_df, self.pipeline.preproc_artifacts, already_preprocessed=already_preprocessed
         )
         if e5l is None:
-            # Skip heavy E5 model load when all descriptions are empty (e.g. minimal manual form)
-            if any(len(t.strip('. ')) > 3 for t in texts):
+            # Skip heavy E5 model load when explicitly disabled (e.g. Lite VPS) or when all descriptions are empty
+            disable_e5 = os.environ.get('GHENT_DISABLE_E5', '').lower() in ('1', 'true', 'yes')
+            if not disable_e5 and any(len(t.strip('. ')) > 3 for t in texts):
                 e5l = self.e5_encoder.encode(texts)
             else:
                 e5l = np.zeros((len(texts), 1024), dtype=np.float32)

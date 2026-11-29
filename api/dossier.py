@@ -389,6 +389,26 @@ class PropertyDossierService:
             if flag:
                 amenities.append(f"{label} ({surf} {unit})" if surf and surf > 0 else label)
 
+        # Cross-listing physical-dwelling timeline (Issue #26)
+        parcel_timeline = None
+        try:
+            from api.timelines import get_timeline_index
+            parcel_timeline = get_timeline_index().get_timeline(pid)
+        except Exception:
+            parcel_timeline = None
+
+        # Seller class & negotiation signals (Issue #27 — strictly post-valuation)
+        from api.live_listings import classify_seller_type
+        raw_seller_type = _clean(latest.get("seller_type"))
+        raw_agency = _clean(oof.get("agency_clean")) or _clean(latest.get("immo_office_name"))
+        seller_class = classify_seller_type(
+            seller_type=raw_seller_type,
+            immo_office_name=_clean(latest.get("immo_office_name")),
+            price_type=_clean(latest.get("price_type")),
+            is_biddit_sale=_clean_bool(latest.get("is_biddit_sale")),
+            is_public_sale=_clean_bool(latest.get("is_public_sale")),
+        )
+
         # Parking summary
         p_in = _clean_int(_pick("parking_indoor", "indoor_parking_count"))
         p_out = _clean_int(_pick("parking_outdoor", "outdoor_parking_count"))
@@ -460,9 +480,11 @@ class PropertyDossierService:
                 "last_modification_date": _clean(latest.get("last_modification_date")),
                 "view_count": _clean_int(latest.get("view_count")),
                 "bookmark_count": _clean_int(latest.get("bookmark_count")),
-                "agency": _clean(oof.get("agency_clean")) or _clean(latest.get("immo_office_name")),
-                "seller_type": _clean(latest.get("seller_type")),
+                "agency": raw_agency,
+                "seller_type": raw_seller_type,
+                "seller_class": seller_class,
                 "price_history": history,
+                "timeline": parcel_timeline,
             },
             "structure": {
                 "property_type": ptype,

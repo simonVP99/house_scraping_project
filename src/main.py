@@ -77,11 +77,46 @@ def main():
     parser.add_argument('--from-snapshots', action='store_true',
                         help='Parse the full corpus from data/.snapshots instead '
                              'of HTML files and write property_data_full.{parquet,csv}.')
+    parser.add_argument('--order-by', default=None,
+                        help='Optional Immoweb sort parameter (e.g. newest, cheapest, most_expensive). '
+                             'Default uses Immoweb default ordering.')
+    parser.add_argument('--newest', action='store_true',
+                        help='Shorthand for --order-by newest (bypasses promoted/relevance ranking).')
+    parser.add_argument('--skip-recent-days', type=int, default=0,
+                        help='Skip re-scraping listings already scraped within N days '
+                             '(0 disables skipping).')
+    parser.add_argument('--stop-after-skipped-pages', type=int, default=0,
+                        help='Stop paging early after K consecutive pages contain zero '
+                             'listings to download (useful with --newest).')
+    parser.add_argument('--census', action='store_true',
+                        help='Run fast full-Ghent search-card census (~18 pages, ~4 min) to track '
+                             'days-on-market, price cuts, under-option & disappearances, then open '
+                             'ONLY brand-new / price-changed / status-changed listings.')
+    parser.add_argument('--census-only', action='store_true',
+                        help='With --census, record search cards only without opening any listing pages.')
+    parser.add_argument('--max-fetches', type=int, default=60,
+                        help='With --census, cap individual listing page downloads per run (default 60).')
     args = parser.parse_args()
 
+    order_by = 'newest' if args.newest else args.order_by
+
     if not args.skip_scrape:
-        from scraper import scrape_houses
-        scrape_houses(args.num_pages)
+        if args.census:
+            from scraper import run_market_census
+            run_market_census(
+                max_pages=max(args.num_pages, 25) if args.num_pages == 10 else args.num_pages,
+                order_by=order_by or 'newest',
+                fetch_changed=not args.census_only,
+                max_fetches=args.max_fetches,
+            )
+        else:
+            from scraper import scrape_houses
+            scrape_houses(
+                args.num_pages,
+                order_by=order_by,
+                skip_recent_days=args.skip_recent_days,
+                stop_after_skipped_pages=args.stop_after_skipped_pages,
+            )
     else:
         print('Skipping scrape stage.')
 

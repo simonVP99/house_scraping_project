@@ -1,9 +1,12 @@
+import { useState } from "react";
+import { Check, Share2, ExternalLink } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import ConformalBandGauge from "./ConformalBandGauge";
 import Comparables from "./Comparables";
 import FeatureContext from "./FeatureContext";
 import ShapWaterfall from "./ShapWaterfall";
 import WhatIfSimulator from "./WhatIfSimulator";
+import ValuationBreakdown from "./ValuationBreakdown";
 import type { PredictionResult } from "../types/prediction";
 import {
   formatEur,
@@ -21,6 +24,7 @@ interface Props {
   onSimulate?: (nextFormData: Record<string, unknown>) => void;
   onResetSimulation?: () => void;
   isSimulating?: boolean;
+  shareUrl?: string | null;
 }
 
 export default function PredictionResultCard({
@@ -30,7 +34,9 @@ export default function PredictionResultCard({
   onSimulate,
   onResetSimulation,
   isSimulating = false,
+  shareUrl,
 }: Props) {
+  const [copied, setCopied] = useState(false);
   const { property, prediction } = data;
   const isUnderpriced = prediction.delta_eur != null && prediction.delta_eur > 0;
   const hasBand = prediction.low_eur != null && prediction.high_eur != null;
@@ -38,6 +44,14 @@ export default function PredictionResultCard({
     property.livable_area && property.livable_area > 0
       ? Math.round(prediction.predicted_price / property.livable_area)
       : null;
+
+  const handleCopyShare = () => {
+    const link = shareUrl || window.location.href;
+    navigator.clipboard?.writeText(link).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    });
+  };
 
   const bandLabel =
     prediction.band_position === "below_band"
@@ -155,9 +169,72 @@ export default function PredictionResultCard({
                 {formatNeighbourhood(property.neighbourhood)}
               </p>
             )}
+            <div className="flex flex-wrap md:justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={handleCopyShare}
+                className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded border border-border bg-card hover:bg-muted text-foreground cursor-pointer transition-colors"
+              >
+                {copied ? <Check className="w-3 h-3 text-positive" /> : <Share2 className="w-3 h-3" />}
+                {copied ? "Link copied" : "Share"}
+              </button>
+              {property.url && (
+                <a
+                  href={property.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded border border-border bg-card hover:bg-muted text-primary transition-colors"
+                >
+                  Immoweb <ExternalLink className="w-3 h-3" />
+                </a>
+              )}
+            </div>
           </div>
         </div>
+
+        {/* Listing Photo Strip when photos were analyzed */}
+        {property.photo_urls && property.photo_urls.length > 0 && (
+          <div className="mt-5 pt-4 border-t border-border/70 space-y-2">
+            <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+              <span className="font-semibold uppercase tracking-wider">
+                Analyzed Listing Photos ({property.photo_urls.length})
+              </span>
+              {prediction.vision_source && (
+                <span>Vision encoder: SigLIP2 + SO400M ({prediction.vision_source.replace(/_/g, " ")})</span>
+              )}
+            </div>
+            <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+              {property.photo_urls.slice(0, 6).map((src, idx) => (
+                <a
+                  key={idx}
+                  href={src}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="block aspect-[4/3] rounded-lg overflow-hidden border border-border bg-muted hover:opacity-90 transition-opacity"
+                >
+                  <img
+                    src={src}
+                    alt={`Listing photo ${idx + 1}`}
+                    loading="lazy"
+                    className="w-full h-full object-cover"
+                  />
+                </a>
+              ))}
+            </div>
+          </div>
+        )}
       </section>
+
+      {/* Plain-English How & Why + 5-Model Ensemble Votes + Flanders Buyer Math + Open-Data Context */}
+      <ValuationBreakdown
+        predictedPrice={prediction.predicted_price}
+        askingPrice={property.price}
+        energyLabel={property.energy_label}
+        livableArea={property.livable_area}
+        narrative={prediction.narrative}
+        ensemble={prediction.ensemble}
+        environment={data.environment}
+      />
 
       {/* Property Regime Advisory (Mixed-Use Commercial / Investment / Live-Work) */}
       {property.regime?.advisory && (

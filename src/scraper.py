@@ -1,3 +1,6 @@
+from __future__ import annotations
+
+import json
 import os
 import time
 import random
@@ -5,9 +8,19 @@ import re
 import subprocess
 from datetime import datetime
 
-from bs4 import BeautifulSoup
+try:
+    from bs4 import BeautifulSoup
+except Exception:  # pragma: no cover - scraping venv only
+    BeautifulSoup = None
 
 from snapshot_store import SnapshotStore
+from market_census import (
+    DEFAULT_CENSUS_PATH,
+    append_census_snapshot,
+    diff_cards_against_history,
+    load_census_history,
+    parse_search_cards,
+)
 
 try:
     import undetected_chromedriver as uc
@@ -16,8 +29,11 @@ except Exception:  # pragma: no cover - optional dependency
 
 # --- Constants ---
 BASE_URL = "https://www.immoweb.be/en/search/house-and-apartment/for-sale/gent/9000?countries=BE&isNewlyBuilt=false&page="
+ORDER_BY_NEWEST_PARAM = "&orderBy=newest"
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_SNAPSHOT_STORE = SnapshotStore(os.path.join(BASE_DIR, 'data'))
+DATA_DIR = os.path.join(BASE_DIR, 'data')
+_SNAPSHOT_STORE = SnapshotStore(DATA_DIR)
+_DATE_HTML_RE = re.compile(r'^full_source_(\d{8})\.html$', re.IGNORECASE)
 
 
 def get_chrome_major_version():
@@ -137,37 +153,218 @@ def parse_page(html):
     return unique
 
 
-def save_house_data(driver, house_url):
-    """Fetches and saves the HTML for a single property page.
+def extract_property_id_from_url(house_url):
+    """Extract numeric Immoweb property ID from a classified URL (strips query/fragment)."""
+    clean = str(house_url or '').split('?', 1)[0].split('#', 1)[0].rstrip('/')
+    pid = clean.rsplit('/', 1)[-1]
+    return pid if pid.isdigit() else None
 
-    The page is written as HTML and appended to the property's compressed
-    snapshot store (see snapshot_store). The store keeps the same information at
-    ~0.3% of the size, so it is the durable copy; the HTML stays because the
-    parser and every existing consumer still read it.
+
+def get_last_scraped_date(property_id, data_dir=DATA_DIR):
+    """Return the most recent ``datetime.date`` scraped for ``property_id``, or None.
+
+    Checks ``data/<property_id>/full_source_<DDMMYYYY>.html`` first, then falls
+    back to the compressed snapshot store so listings whose raw HTML was pruned
+    are still recognized as recently scraped.
+    """
+    pid = str(property_id or '').strip()
+    if not pid.isdigit():
+        return None
+
+    latest = None
+    prop_dir = os.path.join(data_dir, pid)
+    if os.path.isdir(prop_dir):
+        try:
+            for fname in os.listdir(prop_dir):
+                m = _DATE_HTML_RE.match(fname)
+                if not m:
+                    continue
+                try:
+                    d = datetime.strptime(m.group(1), '%d%m%Y').date()
+                except ValueError:
+                    continue
+                if latest is None or d > latest:
+                    latest = d
+        except OSError:
+            pass
+
+    if latest is None:
+        try:
+            store = SnapshotStore(data_dir)
+            for tag in store.dates_for(pid):
+                try:
+                    d = datetime.strptime(tag, '%d%m%Y').date()
+                except ValueError:
+                    continue
+                if latest is None or d > latest:
+                    latest = d
+        except Exception:
+            pass
+
+    return latest
+
+
+def should_skip_recent(property_id, skip_recent_days=0, today=None, data_dir=DATA_DIR):
+    """Return (should_skip, age_days) if ``property_id`` was scraped within ``skip_recent_days``."""
+    if not skip_recent_days or skip_recent_days <= 0:
+        return False, None
+    last_date = get_last_scraped_date(property_id, data_dir=data_dir)
+    if last_date is None:
+        return False, None
+    ref_day = today or datetime.today().date()
+    age_days = (ref_day - last_date).days
+    return (age_days <= skip_recent_days), age_days
+
+
+def build_search_url(page, order_by=None):
+    """Build Immoweb Ghent search URL with optional sort order (e.g. 'newest')."""
+    url = BASE_URL + str(page)
+    if order_by:
+        url += f"&orderBy={order_by}"
+    return url
+
+
+_NETERROR_CODE_RE = re.compile(r'\b(ERR_[A-Z0-9_]+)\b')
+
+
+def classify_scraped_page(html_content):
+    """Classify scraped Immoweb property HTML before writing to disk.
+
+    Standalone (no polars/parser import) so ``src/scraper.py`` stays lightweight
+    in both py3.9 scraping venv and py3.13 API venv.
+
+    Returns ``(status, detail)`` where ``status`` is one of:
+    - ``'ok'``: valid ``window.classified`` JSON dict present
+    - ``'captcha_block'``: DataDome / CAPTCHA interstitial
+    - ``'chrome_neterror'``: Chromium network-error page (e.g. ``ERR_NETWORK_CHANGED``)
+    - ``'truncated_payload'``: ``window.classified = {`` present but JSON decode failed
+    - ``'empty_or_short'``: empty or < 2 KB response with no payload
+    - ``'spa_shell_unhydrated'``: Immoweb shell without hydrated ``window.classified``
+    """
+    if not html_content or not isinstance(html_content, str):
+        return 'empty_or_short', 'empty'
+
+    if 'captcha-delivery' in html_content or 'geo.captcha-delivery.com' in html_content:
+        return 'captcha_block', 'captcha-delivery'
+
+    decoder = json.JSONDecoder()
+    saw_assignment = False
+    last_decode_error = None
+    search_from = 0
+    while True:
+        idx = html_content.find('window.classified', search_from)
+        if idx == -1:
+            break
+        eq = html_content.find('=', idx)
+        if eq != -1 and eq - idx < 40:
+            brace = html_content.find('{', eq)
+            if brace != -1 and brace - eq < 40:
+                saw_assignment = True
+                try:
+                    obj, _ = decoder.raw_decode(html_content, brace)
+                    if isinstance(obj, dict):
+                        return 'ok', None
+                except json.JSONDecodeError as exc:
+                    last_decode_error = f'{exc.msg} (pos {exc.pos})'
+        search_from = idx + len('window.classified')
+
+    if saw_assignment:
+        return 'truncated_payload', last_decode_error or 'JSONDecodeError'
+
+    err_match = _NETERROR_CODE_RE.search(html_content)
+    if (
+        'class="neterror"' in html_content
+        or "class='neterror'" in html_content
+        or 'chrome-error://' in html_content
+        or ('error-code' in html_content and err_match is not None)
+    ):
+        return 'chrome_neterror', err_match.group(1) if err_match else 'neterror'
+
+    if len(html_content) < 2000:
+        return 'empty_or_short', f'len={len(html_content)}'
+
+    return 'spa_shell_unhydrated', 'no_window_classified'
+
+
+def validate_saved_page(html_content):
+    """Return ``(is_valid, status, detail)`` for a scraped property page."""
+    status, detail = classify_scraped_page(html_content)
+    return (status == 'ok'), status, detail
+
+
+def save_house_data(driver, house_url, max_attempts=2, data_dir=DATA_DIR):
+    """Fetches, validates, and saves the HTML for a single property page.
+
+    Pre-save validation rejects CAPTCHA pages, Chromium network-error pages,
+    unhydrated SPA shells, and truncated ``window.classified`` payloads so
+    broken HTML is never written to ``data/`` or counted as a saved listing.
+    Transient failures (neterror / unhydrated SPA / truncated payload) are
+    retried once after a brief backoff (with driver connectivity re-check on
+    network errors).
     """
     today = datetime.today().strftime('%d%m%Y')
+    property_id = extract_property_id_from_url(house_url)
+    # house_url comes from scraped page markup, so treat the id as untrusted:
+    # a value containing a path separator would otherwise let a scrape write
+    # outside data/.
+    if not property_id:
+        print(f"  -> WARNING: unexpected property id from {house_url!r}, skipping.")
+        return False
+
+    attempts = max(int(max_attempts), 1)
+    html_content = None
+    last_status = 'unknown'
+    last_detail = None
+
+    for attempt in range(1, attempts + 1):
+        try:
+            if attempt == 1:
+                print(f"  -> Navigating to property: {house_url}")
+            else:
+                print(f"  -> Retrying property ({attempt}/{attempts}): {house_url}")
+            driver.get(house_url)
+            # Polite wait for dynamic content to load
+            time.sleep(random.uniform(4, 7))
+
+            candidate = driver.page_source or ''
+            is_valid, status, detail = validate_saved_page(candidate)
+            if is_valid:
+                html_content = candidate
+                break
+
+            last_status, last_detail = status, detail
+            print(
+                f"  -> WARNING: Invalid page for {property_id} "
+                f"(attempt {attempt}/{attempts}: {status}"
+                f"{f' [{detail}]' if detail else ''})"
+            )
+
+            # Never hammer DataDome on an explicit CAPTCHA block.
+            if status == 'captcha_block':
+                return False
+
+            if attempt < attempts:
+                if status == 'chrome_neterror':
+                    try:
+                        _verify_driver(driver, timeout=30)
+                    except Exception as verify_err:
+                        print(f"  -> WARNING: driver connectivity check failed: {verify_err}")
+                time.sleep(random.uniform(4, 8))
+        except Exception as e:
+            last_status, last_detail = 'exception', str(e)
+            print(f"  -> Error fetching {house_url} (attempt {attempt}/{attempts}): {e}")
+            if attempt < attempts:
+                time.sleep(random.uniform(3, 6))
+
+    if html_content is None:
+        print(
+            f"  -> Skipping {property_id} without saving "
+            f"(last failure: {last_status}{f' [{last_detail}]' if last_detail else ''})."
+        )
+        return False
+
     try:
-        print(f"  -> Navigating to property: {house_url}")
-        driver.get(house_url)
-        # Polite wait for dynamic content to load
-        time.sleep(random.uniform(4, 7))
-
-        html_content = driver.page_source
-
-        # Check if we got blocked on the individual page
-        if 'captcha-delivery' in html_content or len(html_content) < 2000:
-            print(f"  -> WARNING: Possible CAPTCHA on property page, skipping.")
-            return False
-
-        property_id = house_url.split('/')[-1]
-        # house_url comes from scraped page markup, so treat the id as untrusted:
-        # a value containing a path separator would otherwise let a scrape write
-        # outside data/.
-        if not property_id.isdigit():
-            print(f"  -> WARNING: unexpected property id {property_id!r}, skipping.")
-            return False
-
-        directory = os.path.join(BASE_DIR, 'data', property_id)
+        directory = os.path.join(data_dir, property_id)
         os.makedirs(directory, exist_ok=True)
 
         file_path = os.path.join(directory, f"full_source_{today}.html")
@@ -175,7 +372,8 @@ def save_house_data(driver, house_url):
             file.write(html_content)
 
         try:
-            status = _SNAPSHOT_STORE.save(property_id, today, html_content)
+            store = _SNAPSHOT_STORE if data_dir == DATA_DIR else SnapshotStore(data_dir)
+            status = store.save(property_id, today, html_content)
             if status == 'no_payload':
                 print(f"  -> WARNING: no window.classified payload for {property_id}")
         except Exception as store_error:
@@ -186,24 +384,50 @@ def save_house_data(driver, house_url):
         return True
 
     except Exception as e:
-        print(f"  -> Error fetching {house_url}: {e}")
+        print(f"  -> Error saving {house_url}: {e}")
         return False
 
 
-def scrape_houses(num_pages, start_page=1):
+def scrape_houses(
+    num_pages,
+    start_page=1,
+    order_by=None,
+    skip_recent_days=0,
+    stop_after_skipped_pages=0,
+):
     """
     Main scraping function with polite delays to avoid triggering bot detection.
-    Uses undetected-chromedriver in non-headless mode to bypass DataDome.
+    Uses undetected-chromedriver / Selenium in non-headless mode to bypass DataDome.
+
+    Parameters
+    ----------
+    num_pages : int
+        Last search results page to visit.
+    start_page : int
+        First search results page to visit (default 1).
+    order_by : str | None
+        Optional Immoweb sort parameter (e.g. ``'newest'`` -> ``&orderBy=newest``)
+        to avoid Immoweb's default relevance/promoted ordering.
+    skip_recent_days : int
+        When > 0, skip opening individual property pages already scraped within
+        the last ``skip_recent_days`` days (avoids re-ingesting the same listing
+        day after day and focuses budget on brand-new listings).
+    stop_after_skipped_pages : int
+        When > 0 (useful with ``order_by='newest'``), stop paging early after this
+        many consecutive search pages contain zero fresh listings to download.
     """
     driver = setup_driver()
     total_saved = 0
+    total_skipped_recent = 0
     consecutive_failures = 0
+    consecutive_all_skipped_pages = 0
 
     try:
         page = start_page
         while page <= num_pages:
-            url = BASE_URL + str(page)
-            print(f"\n--- Scraping search results page {page}/{num_pages} ---")
+            url = build_search_url(page, order_by=order_by)
+            sort_tag = f" [orderBy={order_by}]" if order_by else ""
+            print(f"\n--- Scraping search results page {page}/{num_pages}{sort_tag} ---")
 
             try:
                 driver.get(url)
@@ -234,9 +458,35 @@ def scrape_houses(num_pages, start_page=1):
                     break
 
                 consecutive_failures = 0
-                print(f"Found {len(house_urls)} properties. Fetching individual pages...")
+                to_fetch = []
+                skipped_on_page = 0
+                for house_url in house_urls:
+                    pid = extract_property_id_from_url(house_url)
+                    if pid and skip_recent_days > 0:
+                        skip, age_days = should_skip_recent(pid, skip_recent_days=skip_recent_days)
+                        if skip:
+                            skipped_on_page += 1
+                            total_skipped_recent += 1
+                            continue
+                    to_fetch.append(house_url)
 
-                for i, house_url in enumerate(house_urls):
+                print(
+                    f"Found {len(house_urls)} properties "
+                    f"({len(to_fetch)} to fetch, {skipped_on_page} skipped scraped <={skip_recent_days}d ago)."
+                )
+
+                if not to_fetch:
+                    consecutive_all_skipped_pages += 1
+                    if stop_after_skipped_pages > 0 and consecutive_all_skipped_pages >= stop_after_skipped_pages:
+                        print(
+                            f"  {consecutive_all_skipped_pages} consecutive pages had only recently-scraped "
+                            f"listings — stopping early."
+                        )
+                        break
+                else:
+                    consecutive_all_skipped_pages = 0
+
+                for i, house_url in enumerate(to_fetch):
                     success = save_house_data(driver, house_url)
                     if success:
                         total_saved += 1
@@ -269,6 +519,157 @@ def scrape_houses(num_pages, start_page=1):
                 time.sleep(random.uniform(30, 60))
 
     finally:
-        print(f"\nScraping complete. Total properties saved: {total_saved}")
+        print(
+            f"\nScraping complete. Total properties saved: {total_saved} "
+            f"(skipped recent: {total_skipped_recent})"
+        )
         print("Closing browser.")
         driver.quit()
+
+
+def run_market_census(
+    max_pages=25,
+    order_by="newest",
+    fetch_changed=True,
+    max_fetches=60,
+    refresh_stale_days=0,
+    census_path=DEFAULT_CENSUS_PATH,
+):
+    """Walk all Ghent search-result pages to capture full market lifecycle in ~4 min,
+    then optionally open ONLY new / price-changed / status-changed property pages.
+
+    Parameters
+    ----------
+    max_pages : int
+        Upper safety bound on search pages (auto-detects exact total from page 1,
+        typically ~18 pages for ~1,050 active Ghent listings).
+    order_by : str | None
+        Immoweb sort order (default ``'newest'``).
+    fetch_changed : bool
+        When True, after completing the search-page census, download full HTML only
+        for listings that are brand new, had a price change, or flipped Under Option.
+    max_fetches : int
+        Cap on individual property page downloads per run so a single run stays
+        fast and polite (~5-10 min even after a week offline).
+    refresh_stale_days : int
+        Optional fallback: re-fetch HTML older than N days (0 = never re-fetch unchanged).
+    census_path : str
+        Output path for the append-only gzipped JSONL census log.
+    """
+    prev_history = load_census_history(census_path)
+    driver = setup_driver()
+    all_cards = []
+    seen_pids = set()
+    detected_max_page = None
+    consecutive_failures = 0
+    total_saved = 0
+
+    try:
+        page = 1
+        target_pages = max_pages
+        while page <= target_pages:
+            url = build_search_url(page, order_by=order_by)
+            print(f"\n[Census] Search page {page}/{target_pages} ({url})")
+            try:
+                driver.get(url)
+                time.sleep(random.uniform(7, 11))
+                html_content = driver.page_source
+
+                if "captcha-delivery" in html_content or len(html_content) < 2000:
+                    print(f"[Census] BLOCKED by DataDome CAPTCHA on page {page}.")
+                    consecutive_failures += 1
+                    if consecutive_failures >= 3:
+                        print("[Census] 3 consecutive blocks — stopping census.")
+                        break
+                    time.sleep(random.uniform(60, 90))
+                    continue
+
+                cards, page_max = parse_search_cards(html_content)
+                if not cards:
+                    print(f"[Census] No cards on page {page} — reached end of Ghent results.")
+                    break
+
+                consecutive_failures = 0
+                if page_max and detected_max_page is None:
+                    detected_max_page = page_max
+                    target_pages = min(max_pages, detected_max_page)
+                    print(f"[Census] Detected {detected_max_page} total Ghent pages (scanning up to {target_pages}).")
+
+                added = 0
+                for c in cards:
+                    pid = c["property_id"]
+                    if pid not in seen_pids:
+                        seen_pids.add(pid)
+                        all_cards.append(c)
+                        added += 1
+
+                n_opt = sum(1 for c in cards if c["is_under_option"])
+                n_np = sum(1 for c in cards if c["is_new_price"])
+                print(
+                    f"  Parsed {len(cards)} cards (+{added} unique, total={len(all_cards)} | "
+                    f"under_option={n_opt}, new_price={n_np})"
+                )
+
+                page += 1
+                if page <= target_pages:
+                    delay = random.uniform(8, 14)
+                    print(f"  Waiting {delay:.0f}s before next census page...")
+                    time.sleep(delay)
+
+            except Exception as e:
+                print(f"[Census] Error on page {page}: {e}")
+                consecutive_failures += 1
+                if consecutive_failures >= 3:
+                    print("[Census] 3 consecutive errors — stopping.")
+                    break
+                time.sleep(random.uniform(25, 45))
+
+        if all_cards:
+            written = append_census_snapshot(all_cards, census_path=census_path)
+            print(f"\n[Census] Recorded {written} active Ghent listings to {census_path}")
+        else:
+            print("\n[Census] No cards captured; skipping write.")
+            return {"cards": 0, "saved": 0, "diff": {}}
+
+        diff = diff_cards_against_history(
+            all_cards,
+            prev_history,
+            last_scraped_fn=get_last_scraped_date,
+            refresh_stale_days=refresh_stale_days,
+        )
+        print(
+            f"[Census] Diff summary: "
+            f"new={len(diff['new'])}, "
+            f"price_changed={len(diff['price_changed'])}, "
+            f"status_changed={len(diff['status_changed'])}, "
+            f"stale={len(diff['stale'])}, "
+            f"unchanged={len(diff['unchanged'])}"
+        )
+
+        # Prioritise brand-new listings and price cuts first!
+        fetch_queue = diff["new"] + diff["price_changed"] + diff["status_changed"] + diff["stale"]
+        if fetch_changed and fetch_queue:
+            if max_fetches and len(fetch_queue) > max_fetches:
+                print(f"[Census] Capping full-page downloads at {max_fetches}/{len(fetch_queue)} for politeness.")
+                fetch_queue = fetch_queue[:max_fetches]
+            print(f"[Census] Downloading full HTML for {len(fetch_queue)} new/changed listings...")
+            for i, card in enumerate(fetch_queue):
+                hurl = card.get("url")
+                if not hurl:
+                    continue
+                if save_house_data(driver, hurl):
+                    total_saved += 1
+                delay = random.uniform(5, 10)
+                if (i + 1) % 10 == 0:
+                    delay = random.uniform(15, 25)
+                    print(f"  -- Polite pause after {i+1} properties --")
+                time.sleep(delay)
+
+        return {
+            "cards": len(all_cards),
+            "saved": total_saved,
+            "diff": {k: len(v) for k, v in diff.items()},
+        }
+    finally:
+        print(f"\n[Census] Complete. Active listings seen: {len(all_cards)}, full HTML saved: {total_saved}")
+        _safe_quit(driver)

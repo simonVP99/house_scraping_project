@@ -19,7 +19,10 @@
     <string>/bin/bash</string>
     <string>/Users/svp/Personal/immo_datacollection/house_scraping_project/scripts/daily_refresh.sh</string>
     <string>--pages</string>
-    <string>3</string>
+    <string>25</string>
+    <string>--max-fetches</string>
+    <string>50</string>
+    <string>--sync-vps</string>
   </array>
   <key>StartCalendarInterval</key>
   <dict>

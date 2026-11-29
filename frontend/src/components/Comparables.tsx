@@ -1,11 +1,13 @@
+import { useState } from "react";
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import type { Comparable, ComparablesData, Differentiator } from "../types/prediction";
 import { formatEur, formatEurCompact, formatPsm, formatCondition, formatNeighbourhood } from "../lib/format";
 import { useTableSort, sortGlyph } from "../hooks/useTableSort";
+import { usePropertyDossier } from "../hooks/useInsights";
 
-type CompSortKey = "price_k" | "price_per_sqm" | "livable_area" | "bedrooms" | "condition" | "energy_label" | "age";
+type CompSortKey = "price_k" | "price_per_sqm" | "livable_area" | "bedrooms" | "condition" | "energy_label" | "age" | "distance_m" | "date";
 
 const EPC_RANK: Record<string, number> = { F: 0, E: 1, D: 2, C: 3, B: 4, A: 5, "A+": 6, "A++": 7 };
 
@@ -34,9 +36,13 @@ export default function Comparables({ comparables, askingPrice, predictedPrice, 
   const predictedPsm = predictedPrice && livableArea ? Math.round(predictedPrice / livableArea) : null;
   const askingPsm = askingPrice && livableArea ? Math.round(askingPrice / livableArea) : comparables.subject_price_per_sqm;
   const medianEur = median_price_k * 1000;
+  const hasDistance = properties.some((p) => p.distance_m != null);
+  const [selectedPid, setSelectedPid] = useState<string | null>(null);
+  const { data: selectedDossier, isLoading: dossierLoading } = usePropertyDossier(selectedPid);
+
   const { sorted: sortedProps, sort, toggle } = useTableSort<Comparable, CompSortKey>(
     properties,
-    "price_k",
+    hasDistance ? "distance_m" : "price_k",
     "asc",
     COMP_ACCESSORS,
   );
@@ -82,10 +88,10 @@ export default function Comparables({ comparables, askingPrice, predictedPrice, 
       )}
 
       {/* Comparable table */}
-      <details className="group" open={properties.length <= 6}>
+      <details className="group" open>
         <summary className="text-xs font-semibold uppercase tracking-wider text-muted-foreground hover:text-foreground cursor-pointer select-none flex items-center gap-1.5">
           <span className="text-[10px] transition-transform group-open:rotate-90">{"\u25B6"}</span>
-          Comparable properties ({properties.length})
+          Comparable properties ({properties.length}) — click any row to inspect dossier
         </summary>
         <div className="mt-3 rounded-lg border border-border overflow-x-auto">
           <Table>
@@ -100,6 +106,8 @@ export default function Comparables({ comparables, askingPrice, predictedPrice, 
                     ["condition", "Condition", "asc"],
                     ["energy_label", "EPC", "desc"],
                     ["age", "Age", "asc"],
+                    ["distance_m", "Distance", "asc"],
+                    ["date", "Listed", "desc"],
                   ] as const
                 ).map(([key, label, defDir]) => (
                   <TableHead
@@ -113,44 +121,161 @@ export default function Comparables({ comparables, askingPrice, predictedPrice, 
                     </span>
                   </TableHead>
                 ))}
-                <TableHead className="text-xs text-right">Listing</TableHead>
+                <TableHead className="text-xs text-right">Details</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {sortedProps.map((p, i) => (
-                <TableRow key={p.property_id || i}>
-                  <TableCell className="font-semibold text-sm tabular-nums">
-                    {formatEur(p.price_k * 1000)}
-                  </TableCell>
-                  <TableCell className="text-sm tabular-nums text-muted-foreground">
-                    {p.price_per_sqm ? formatPsm(p.price_per_sqm) : "—"}
-                  </TableCell>
-                  <TableCell className="text-sm tabular-nums">
-                    {p.livable_area ? `${Math.round(p.livable_area)} m²` : "—"}
-                  </TableCell>
-                  <TableCell className="text-sm tabular-nums">{p.bedrooms ?? "—"}</TableCell>
-                  <TableCell className="text-xs text-muted-foreground">{formatCondition(p.condition)}</TableCell>
-                  <TableCell className="text-xs font-medium">{p.energy_label ?? "—"}</TableCell>
-                  <TableCell className="text-sm tabular-nums text-muted-foreground">
-                    {p.age != null ? `${Math.round(p.age)} yr` : "—"}
-                  </TableCell>
-                  <TableCell className="text-xs text-right">
-                    {p.url ? (
-                      <a
-                        href={p.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-primary hover:underline font-medium"
-                      >
-                        Immoweb ↗
-                      </a>
-                    ) : "—"}
-                  </TableCell>
-                </TableRow>
-              ))}
+              {sortedProps.map((p, i) => {
+                const isSelected = Boolean(p.property_id && selectedPid === p.property_id);
+                return (
+                  <TableRow
+                    key={p.property_id || i}
+                    onClick={() => p.property_id && setSelectedPid(isSelected ? null : p.property_id)}
+                    className={`${p.property_id ? "cursor-pointer hover:bg-muted/40" : ""} ${isSelected ? "bg-primary/5" : ""}`}
+                  >
+                    <TableCell className="font-semibold text-sm tabular-nums">
+                      {formatEur(p.price_k * 1000)}
+                    </TableCell>
+                    <TableCell className="text-sm tabular-nums text-muted-foreground">
+                      {p.price_per_sqm ? formatPsm(p.price_per_sqm) : "—"}
+                    </TableCell>
+                    <TableCell className="text-sm tabular-nums">
+                      {p.livable_area ? `${Math.round(p.livable_area)} m²` : "—"}
+                    </TableCell>
+                    <TableCell className="text-sm tabular-nums">{p.bedrooms ?? "—"}</TableCell>
+                    <TableCell className="text-xs text-muted-foreground">{formatCondition(p.condition)}</TableCell>
+                    <TableCell className="text-xs font-medium">{p.energy_label ?? "—"}</TableCell>
+                    <TableCell className="text-sm tabular-nums text-muted-foreground">
+                      {p.age != null ? `${Math.round(p.age)} yr` : "—"}
+                    </TableCell>
+                    <TableCell className="text-xs tabular-nums text-muted-foreground whitespace-nowrap">
+                      {p.distance_m != null
+                        ? p.distance_m >= 1000
+                          ? `${(p.distance_m / 1000).toFixed(1)} km`
+                          : `${p.distance_m} m`
+                        : "—"}
+                    </TableCell>
+                    <TableCell className="text-xs tabular-nums text-muted-foreground whitespace-nowrap">
+                      {p.date ? p.date.slice(0, 7) : "—"}
+                    </TableCell>
+                    <TableCell className="text-xs text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                      <div className="inline-flex items-center gap-2">
+                        {p.property_id && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedPid(isSelected ? null : p.property_id!)}
+                            className="text-primary hover:underline font-medium cursor-pointer"
+                          >
+                            {isSelected ? "Hide" : "Dossier"}
+                          </button>
+                        )}
+                        {p.url && (
+                          <a
+                            href={p.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-muted-foreground hover:text-foreground"
+                            title="Open on Immoweb"
+                          >
+                            ↗
+                          </a>
+                        )}
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
             </TableBody>
           </Table>
         </div>
+
+        {/* Inline Comparable Dossier Drawer */}
+        {selectedPid && (
+          <div className="mt-3 rounded-lg border border-primary/30 bg-muted/25 p-4 space-y-3 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <p className="font-semibold text-foreground">
+                Comparable Dossier · #{selectedPid}
+              </p>
+              <button
+                type="button"
+                onClick={() => setSelectedPid(null)}
+                className="text-muted-foreground hover:text-foreground cursor-pointer"
+              >
+                Close ✕
+              </button>
+            </div>
+            {dossierLoading && (
+              <p className="text-muted-foreground animate-pulse">Loading comparable dossier…</p>
+            )}
+            {!dossierLoading && !selectedDossier && (
+              <p className="text-muted-foreground">Full dossier unavailable for this historical listing.</p>
+            )}
+            {!dossierLoading && selectedDossier && (
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="font-semibold text-sm text-foreground">{selectedDossier.address}</p>
+                    {selectedDossier.title && (
+                      <p className="text-muted-foreground">{selectedDossier.title}</p>
+                    )}
+                  </div>
+                  <div className="text-right tabular-nums">
+                    <p className="font-semibold text-foreground">
+                      Asking {formatEur(selectedDossier.valuation.asking_eur)} · Fair{" "}
+                      {formatEur(selectedDossier.valuation.predicted_mm_eur ?? selectedDossier.valuation.predicted_tt_eur)}
+                    </p>
+                    {selectedDossier.valuation.delta_pct != null && (
+                      <p className="text-muted-foreground">
+                        Model gap: {selectedDossier.valuation.delta_pct > 0 ? "+" : ""}
+                        {selectedDossier.valuation.delta_pct.toFixed(1)}%
+                      </p>
+                    )}
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
+                  <div className="rounded bg-card border border-border/70 px-2.5 py-1.5">
+                    <span className="text-[10px] uppercase text-muted-foreground block">Specs</span>
+                    <span className="font-medium text-foreground">
+                      {selectedDossier.structure.livable_area ?? "—"} m² ·{" "}
+                      {selectedDossier.structure.bedrooms ?? "—"} bed ·{" "}
+                      {selectedDossier.structure.bathrooms ?? "—"} bath
+                    </span>
+                  </div>
+                  <div className="rounded bg-card border border-border/70 px-2.5 py-1.5">
+                    <span className="text-[10px] uppercase text-muted-foreground block">Plot & Garden</span>
+                    <span className="font-medium text-foreground">
+                      Plot {selectedDossier.structure.property_size ?? "—"} m² · Garden{" "}
+                      {selectedDossier.structure.garden_surface != null
+                        ? `${selectedDossier.structure.garden_surface} m²`
+                        : selectedDossier.structure.amenities.includes("Garden")
+                          ? "Yes"
+                          : "No"}
+                    </span>
+                  </div>
+                  <div className="rounded bg-card border border-border/70 px-2.5 py-1.5">
+                    <span className="text-[10px] uppercase text-muted-foreground block">EPC & Condition</span>
+                    <span className="font-medium text-foreground">
+                      EPC {selectedDossier.energy_compliance.energy_label ?? "—"} ·{" "}
+                      {formatCondition(selectedDossier.structure.building_condition)}
+                    </span>
+                  </div>
+                  <div className="rounded bg-card border border-border/70 px-2.5 py-1.5">
+                    <span className="text-[10px] uppercase text-muted-foreground block">Mobiscore & KI</span>
+                    <span className="font-medium text-foreground">
+                      Mobi {selectedDossier.environment.mobiscore ?? "—"} · KI €
+                      {selectedDossier.financial.cadastral_income ?? "—"}
+                    </span>
+                  </div>
+                </div>
+                {selectedDossier.description && (
+                  <p className="text-muted-foreground line-clamp-3 leading-relaxed">
+                    {selectedDossier.description}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </details>
     </section>
   );

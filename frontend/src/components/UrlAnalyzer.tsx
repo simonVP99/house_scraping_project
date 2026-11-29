@@ -1,28 +1,46 @@
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
+import { useSearchParams } from "react-router-dom";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { useUrlPrediction, useFormPrediction } from "../hooks/usePrediction";
+import { useUrlPrediction, useFormPrediction, useRuntimeStatus } from "../hooks/usePrediction";
 import PredictionResultCard from "./PredictionResult";
 import FeatureForm from "./FeatureForm";
 import type { PredictionResult } from "../types/prediction";
 
 export default function UrlAnalyzer() {
-  const [url, setUrl] = useState("");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialUrl = searchParams.get("url") || "";
+  const [url, setUrl] = useState(initialUrl);
   const [result, setResult] = useState<PredictionResult | null>(null);
   const [baselineResult, setBaselineResult] = useState<PredictionResult | null>(null);
   const urlMutation = useUrlPrediction();
   const formMutation = useFormPrediction();
+  const { data: runtime } = useRuntimeStatus();
+  const autoRanRef = useRef(false);
+
+  const runUrl = (raw: string) => {
+    const cleaned = raw.trim();
+    if (!cleaned) return;
+    setSearchParams({ mode: "url", url: cleaned }, { replace: true });
+    urlMutation.mutate(cleaned, {
+      onSuccess: (data) => {
+        setResult(data);
+        setBaselineResult(data);
+      },
+    });
+  };
+
+  useEffect(() => {
+    if (!autoRanRef.current && initialUrl.trim()) {
+      autoRanRef.current = true;
+      runUrl(initialUrl);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleUrlSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (url.trim()) {
-      urlMutation.mutate(url.trim(), {
-        onSuccess: (data) => {
-          setResult(data);
-          setBaselineResult(data);
-        },
-      });
-    }
+    runUrl(url);
   };
 
   const handleRepredict = (formData: Record<string, unknown>) => {
@@ -37,19 +55,40 @@ export default function UrlAnalyzer() {
 
   const isPending = urlMutation.isPending || formMutation.isPending;
   const error = urlMutation.error || formMutation.error;
+  const shareUrl = url.trim()
+    ? `${window.location.origin}/predict?mode=url&url=${encodeURIComponent(url.trim())}`
+    : null;
 
   return (
     <div className="space-y-6">
       {/* URL input card */}
       <form onSubmit={handleUrlSubmit} className="rounded-xl border border-border bg-card p-6 space-y-3">
-        <label htmlFor="immoweb-url" className="block text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-          Immoweb Listing URL
-        </label>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label htmlFor="immoweb-url" className="block text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+            Immoweb Listing URL or ID
+          </label>
+          {runtime && (
+            <span
+              className={`inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-0.5 rounded-full border ${
+                runtime.url_fetch_available
+                  ? "bg-positive/10 text-positive border-positive/25"
+                  : "bg-warning/10 text-warning border-warning/30"
+              }`}
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  runtime.url_fetch_available ? "bg-positive" : "bg-warning"
+                }`}
+              />
+              {runtime.label}
+            </span>
+          )}
+        </div>
         <div className="flex flex-col sm:flex-row gap-2">
           <Input
             id="immoweb-url"
-            type="url"
-            placeholder="https://www.immoweb.be/en/classified/house/for-sale/gent/9000/..."
+            type="text"
+            placeholder="https://www.immoweb.be/nl/zoekertje/... or bare listing ID (e.g. 21954447)"
             value={url}
             onChange={(e) => setUrl(e.target.value)}
             className="flex-1"
@@ -65,7 +104,9 @@ export default function UrlAnalyzer() {
           </Button>
         </div>
         <p className="text-xs text-muted-foreground">
-          Parses full listing specs & description, estimates agency-blind fair value, and benchmarks against 12 local comparables.
+          {runtime && !runtime.url_fetch_available
+            ? "Mac multimodal worker is currently offline (cloud IPs are blocked by Immoweb). Switch to Manual Entry or try again when the Mac worker is online."
+            : "Parses full specs, description & up to 6 listing photos, runs SigLIP2 + JEPA honesty audit, 5-model ensemble, TreeSHAP & local comparables."}
         </p>
         {error && (
           <p id="url-error" className="text-sm text-negative" role="alert">
@@ -89,13 +130,14 @@ export default function UrlAnalyzer() {
 
       {/* Empty state */}
       {!result && !isPending && (
-        <div className="rounded-xl border border-dashed border-border bg-card/40 py-16 px-6 text-center animate-fade-in">
+        <div className="rounded-xl border border-dashed border-border bg-card/40 py-14 px-6 text-center animate-fade-in">
           <p className="font-display text-2xl text-foreground/45 font-normal">
-            Paste any Ghent Immoweb URL to inspect its fair value
+            Paste any Ghent Immoweb URL or listing ID
           </p>
-          <p className="text-sm text-muted-foreground mt-2.5 max-w-md mx-auto leading-relaxed">
-            Get a calibrated 80% / 90% price range, TreeSHAP euro drivers, live renovation simulator,
-            and local comparable sales — or switch to <strong>Manual Entry</strong> to try built-in Ghent examples.
+          <p className="text-sm text-muted-foreground mt-2.5 max-w-lg mx-auto leading-relaxed">
+            Inspect the full valuation breakdown: plain-English drivers, all 5 ensemble votes,
+            80%/90% conformal range, JEPA photo audit, Flanders all-in buyer costs, TreeSHAP waterfall,
+            and nearby comparable dossiers.
           </p>
         </div>
       )}
@@ -110,6 +152,7 @@ export default function UrlAnalyzer() {
             onSimulate={handleRepredict}
             onResetSimulation={handleResetSimulation}
             isSimulating={formMutation.isPending}
+            shareUrl={shareUrl}
           />
           <div className="rounded-xl border border-border bg-card p-5">
             <FeatureForm

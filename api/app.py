@@ -8,6 +8,12 @@ from api.data_loader import DataLoader
 from api.dossier import PropertyDossierService
 from api.prediction import PredictionService
 from api.live_listings import LiveListingsService
+from api.security import (
+    SlidingWindowRateLimiter,
+    apply_security_headers,
+    get_client_ip,
+    is_local_or_authorized,
+)
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FRONTEND_DIST_DIR = os.path.join(PROJECT_ROOT, 'frontend', 'dist')
@@ -55,7 +61,29 @@ dossier_service = None
 def create_app(loader=None, pred_service=None, listings_service=None):
     global data_loader, prediction_service, live_listings_service, dossier_service
     app = Flask(__name__)
+    app.config["MAX_CONTENT_LENGTH"] = 256 * 1024  # 256 KB max JSON payload
     CORS(app, origins=["http://localhost:5173", "https://*.trycloudflare.com"])
+    rate_limiter = SlidingWindowRateLimiter()
+
+    @app.after_request
+    def _security_headers(resp):
+        return apply_security_headers(resp)
+
+    def _rate_limit(bucket: str, limit: int, window_sec: float = 60.0):
+        # Skip rate limiting during pytest / Flask test client unless explicitly enabled
+        if app.config.get("TESTING"):
+            return None
+        ip = get_client_ip(request)
+        allowed, retry_after = rate_limiter.allow(bucket, ip, limit=limit, window_sec=window_sec)
+        if not allowed:
+            resp = jsonify({
+                "error": f"Too many requests. Please wait {retry_after}s and try again.",
+                "retry_after_seconds": retry_after,
+            })
+            resp.status_code = 429
+            resp.headers["Retry-After"] = str(retry_after)
+            return resp
+        return None
 
     if loader is not None:
         data_loader = loader
@@ -73,12 +101,14 @@ def create_app(loader=None, pred_service=None, listings_service=None):
             sys.path.insert(0, src_dir)
 
         bundle = None
+        load_mm = os.environ.get("GHENT_DISABLE_LIVE_VISION", "").lower() not in ("1", "true", "yes")
         try:
             if os.path.exists(os.path.join(PRODUCTION_BUNDLE_DIR, "feature_pipeline.joblib")):
                 from production_pipeline import ProductionBundle
-                bundle = ProductionBundle.load(PRODUCTION_BUNDLE_DIR)
+                bundle = ProductionBundle.load(PRODUCTION_BUNDLE_DIR, load_multimodal=load_mm)
                 mv = bundle.metadata.get("model_version", "phase7-lean5")
-                print(f"Phase-7 production bundle loaded ({mv}) from {PRODUCTION_BUNDLE_DIR}")
+                mode_tag = "full" if load_mm else "lite"
+                print(f"Phase-7 production bundle loaded ({mv}, {mode_tag}) from {PRODUCTION_BUNDLE_DIR}")
             else:
                 print(f"Production bundle not found at {PRODUCTION_BUNDLE_DIR}. Run: .venv-api/bin/python -u src/train_production.py")
         except Exception as e:
@@ -152,6 +182,9 @@ def create_app(loader=None, pred_service=None, listings_service=None):
     @app.route("/api/geocode")
     def geocode():
         """Geocode an address using Nominatim, return lat/lon/postal/city/neighbourhood."""
+        limited = _rate_limit("geocode", limit=20, window_sec=60.0)
+        if limited is not None:
+            return limited
         import requests as http_requests
         address = request.args.get("address", "")
         if not address:
@@ -198,19 +231,28 @@ def create_app(loader=None, pred_service=None, listings_service=None):
 
     @app.route("/api/predict/url")
     def predict_url():
+        limited = _rate_limit("predict_url", limit=10, window_sec=60.0)
+        if limited is not None:
+            return limited
         url = request.args.get("url")
         result, status = prediction_service.predict_from_url(url)
         return jsonify(result), status
 
     @app.route("/api/predict/form", methods=["POST"])
     def predict_form():
-        form_data = request.get_json()
+        limited = _rate_limit("predict_form", limit=30, window_sec=60.0)
+        if limited is not None:
+            return limited
+        form_data = request.get_json(silent=True)
         result, status = prediction_service.predict_from_form_data(form_data)
         return jsonify(result), status
 
     @app.route("/api/predict/manual", methods=["POST"])
     def predict_manual():
-        form_data = request.get_json()
+        limited = _rate_limit("predict_manual", limit=30, window_sec=60.0)
+        if limited is not None:
+            return limited
+        form_data = request.get_json(silent=True)
         result, status = prediction_service.predict_manual(form_data)
         return jsonify(result), status
 
@@ -224,6 +266,8 @@ def create_app(loader=None, pred_service=None, listings_service=None):
 
     @app.route("/api/listings/refresh", methods=["POST"])
     def listings_refresh():
+        if not app.config.get("TESTING") and not is_local_or_authorized(request):
+            return jsonify({"error": "Forbidden: refresh endpoint is restricted to localhost/admin"}), 403
         if live_listings_service is None:
             return jsonify({"error": "Live listings not available"}), 503
         result = live_listings_service.refresh()
@@ -252,6 +296,7 @@ def create_app(loader=None, pred_service=None, listings_service=None):
             return request.args.get(name, "").lower() in ("1", "true", "yes")
 
         min_beds_raw = request.args.get("min_bedrooms")
+        min_dom_raw = request.args.get("min_dom_days")
         limit_raw = request.args.get("limit", "150")
         payload = live_listings_service.get_deals(
             neighbourhood=request.args.get("neighbourhood"),
@@ -274,6 +319,11 @@ def create_app(loader=None, pred_service=None, listings_service=None):
             min_delta_pct=_f("min_delta_pct"),
             below_band_only=_b("below_band_only"),
             available_only=_b("available_only"),
+            seller_type=request.args.get("seller_type"),
+            min_dom_days=int(min_dom_raw) if (min_dom_raw and min_dom_raw.isdigit()) else None,
+            expired_only=_b("expired_only"),
+            relisted_only=_b("relisted_only"),
+            include_outliers=_b("include_outliers"),
             limit=int(limit_raw) if limit_raw.isdigit() else 150,
         )
         return jsonify(payload)
@@ -281,12 +331,29 @@ def create_app(loader=None, pred_service=None, listings_service=None):
     @app.route("/api/deals/<property_id>/check-live", methods=["POST"])
     def check_deal_live_availability(property_id: str):
         """Lightweight live check against Immoweb to see if a listing is still online / under option / sold."""
+        limited = _rate_limit("check_live", limit=15, window_sec=60.0)
+        if limited is not None:
+            return limited
         import urllib.request
         import urllib.error
+        import requests as _requests
 
         pid = "".join(ch for ch in str(property_id) if ch.isdigit())
         if not pid:
             return jsonify({"error": "Invalid property_id"}), 400
+
+        mac_proxy = os.environ.get("GHENT_MAC_PROXY_URL", "").rstrip("/")
+        if mac_proxy:
+            try:
+                proxied = _requests.post(
+                    f"{mac_proxy}/api/deals/{pid}/check-live",
+                    timeout=(2, 12),
+                )
+                if proxied.status_code == 200:
+                    return jsonify(proxied.json()), 200
+            except Exception:
+                pass
+
         url = f"https://www.immoweb.be/nl/zoekertje/property/te-koop/gent/9000/{pid}"
         req = urllib.request.Request(
             url,
@@ -360,6 +427,49 @@ def create_app(loader=None, pred_service=None, listings_service=None):
                 items.append(d)
         return jsonify({"properties": items, "count": len(items)})
 
+    @app.route("/api/runtime-status")
+    def runtime_status():
+        """Report whether the server is running full multimodal locally, proxying to Mac, or in VPS Lite fallback."""
+        import requests as _requests
+        bundle = getattr(prediction_service, "bundle", None)
+        has_local_mm = bool(bundle is not None and getattr(bundle, "multimodal", None) is not None)
+        disable_e5 = os.environ.get("GHENT_DISABLE_E5", "").lower() in ("1", "true", "yes")
+        mac_proxy = os.environ.get("GHENT_MAC_PROXY_URL", "").rstrip("/")
+
+        if has_local_mm and not disable_e5:
+            return jsonify({
+                "mode": "local_full",
+                "label": "Full Multimodal (Local)",
+                "multimodal_available": True,
+                "url_fetch_available": True,
+                "mac_worker_online": True,
+            })
+
+        mac_online = False
+        if mac_proxy:
+            try:
+                r = _requests.get(f"{mac_proxy}/api/health", timeout=1.5)
+                mac_online = (r.status_code == 200)
+            except Exception:
+                mac_online = False
+
+        if mac_online:
+            return jsonify({
+                "mode": "vps_hybrid",
+                "label": "Hybrid · Mac GPU Worker Online",
+                "multimodal_available": True,
+                "url_fetch_available": True,
+                "mac_worker_online": True,
+            })
+
+        return jsonify({
+            "mode": "vps_lite",
+            "label": "Cloud Lite (Tabular + Text)",
+            "multimodal_available": False,
+            "url_fetch_available": False,
+            "mac_worker_online": False,
+        })
+
     # ---- Model Metadata & Market Insights --------------------------------
     @app.route("/api/model/metadata")
     def model_metadata():
@@ -380,6 +490,9 @@ def create_app(loader=None, pred_service=None, listings_service=None):
 
     @app.route("/api/affordability", methods=["POST"])
     def affordability():
+        limited = _rate_limit("affordability", limit=20, window_sec=60.0)
+        if limited is not None:
+            return limited
         """Evaluate a buyer's budget across Ghent neighbourhoods using Phase-7 Lean-5.
 
         Supports minimum thresholds via ``condition_mode='min'`` / ``epc_mode='min'``
