@@ -29,8 +29,14 @@ except Exception:  # pragma: no cover - optional dependency
     uc = None
 
 # --- Constants ---
-BASE_URL = "https://www.immoweb.be/en/search/house-and-apartment/for-sale/gent/9000?countries=BE&isNewlyBuilt=false&page="
-BASE_URL_RENT = "https://www.immoweb.be/en/search/house-and-apartment/for-rent/gent/9000?countries=BE&page="
+# City-wide Ghent searches. Pinning a postcode (previously `gent/9000`) silently
+# capped the rental corpus at postcode 9000 only — ~402 listings out of the 786
+# that Immoweb actually advertises for rent in Ghent, and just 68 houses against
+# 210 available. Searching `gent` with no postcode covers all 10 Ghent postcodes.
+BASE_URL = "https://www.immoweb.be/en/search/house-and-apartment/for-sale/gent?countries=BE&isNewlyBuilt=false&page="
+BASE_URL_RENT = "https://www.immoweb.be/en/search/house-and-apartment/for-rent/gent?countries=BE&page="
+# Optional per-scope override, e.g. GHENT_SEARCH_SCOPE="9000" for a cheap refresh.
+SEARCH_SCOPE = os.environ.get("GHENT_SEARCH_SCOPE", "").strip()
 ORDER_BY_NEWEST_PARAM = "&orderBy=newest"
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(BASE_DIR, 'data')
@@ -220,8 +226,19 @@ def should_skip_recent(property_id, skip_recent_days=0, today=None, data_dir=DAT
 
 
 def build_search_url(page, order_by=None, transaction="for-sale"):
-    """Build Immoweb Ghent search URL for ``for-sale`` or ``for-rent`` with optional sort."""
-    base = BASE_URL_RENT if str(transaction).strip().lower() in ("for-rent", "rent", "for_rent") else BASE_URL
+    """Build an Immoweb Ghent search URL for ``for-sale`` or ``for-rent``.
+
+    Searches the whole city by default. ``GHENT_SEARCH_SCOPE`` can pin a postcode
+    (e.g. ``9000``) when a narrower refresh is wanted.
+    """
+    is_rent = str(transaction).strip().lower() in ("for-rent", "rent", "for_rent")
+    if is_rent:
+        base = ("https://www.immoweb.be/en/search/house-and-apartment/for-rent/"
+                f"gent{f'/{SEARCH_SCOPE}' if SEARCH_SCOPE else ''}?countries=BE&page=")
+    else:
+        base = ("https://www.immoweb.be/en/search/house-and-apartment/for-sale/"
+                f"gent{f'/{SEARCH_SCOPE}' if SEARCH_SCOPE else ''}"
+                "?countries=BE&isNewlyBuilt=false&page=")
     url = base + str(page)
     if order_by:
         url += f"&orderBy={order_by}"
