@@ -336,6 +336,25 @@ export default function DossierPrintPage() {
             <dd className="text-right font-medium">
               {env.grb_footprint ? `${Math.round(env.grb_footprint)} m²` : "—"} / {env.grb_parcel_area ? `${Math.round(env.grb_parcel_area)} m²` : "—"}
             </dd>
+            <dt className="text-muted-foreground">Facade × Depth / Aspect</dt>
+            <dd className="text-right font-medium">
+              {env.grb_facade_width_m != null ? `${env.grb_facade_width_m.toFixed(1)}m` : "—"} ×{" "}
+              {env.grb_parcel_depth_m != null ? `${env.grb_parcel_depth_m.toFixed(1)}m` : "—"}
+              {env.grb_garden_orientation ? ` · ${env.grb_garden_orientation}` : ""}
+            </dd>
+            <dt className="text-muted-foreground">Gewestplan / OVAM Soil</dt>
+            <dd className="text-right font-medium truncate">
+              {(env.gewestplan_zone || "—").replace(/_/g, " ")} /{" "}
+              {env.ovam_soil_status === "remediation_required"
+                ? "Remediation"
+                : env.ovam_soil_status === "investigation_needed"
+                  ? "Study needed"
+                  : env.ovam_soil_status === "clean_tested"
+                    ? "Clean"
+                    : env.ovam_soil_status === "contamination_no_action"
+                      ? "No action"
+                      : "No record"}
+            </dd>
             <dt className="text-muted-foreground">Nearest Tram / Rail</dt>
             <dd className="text-right font-medium">{fmtMeters(env.dist_tram_m)} / {fmtMeters(env.dist_rail_station_m)}</dd>
             <dt className="text-muted-foreground">Nearest Park / School</dt>

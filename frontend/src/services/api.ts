@@ -3,6 +3,8 @@ import type { NeighbourhoodSummary, NeighbourhoodDetail, DashboardStats } from "
 import type { TodayDeal, LiveListing } from "../types/property";
 import type { EdaReport } from "../types/eda";
 import type {
+  AddressProfile,
+  AddressSearchHit,
   AffordabilityQuery,
   AffordabilityResponse,
   ComparePropertiesResponse,
@@ -144,4 +146,14 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(query),
     }),
+
+  searchGhentAddresses: (q: string, limit = 8) =>
+    fetchJson<{ results: AddressSearchHit[]; query: string; count?: number }>(
+      `${BASE}/address/search?q=${encodeURIComponent(q)}&limit=${limit}`,
+    ),
+
+  getGhentAddressProfile: (id: number, liveGrb = true) =>
+    fetchJson<AddressProfile>(
+      `${BASE}/address/profile?id=${id}&live_grb=${liveGrb ? "true" : "false"}`,
+    ),
 };

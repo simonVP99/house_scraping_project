@@ -650,6 +650,18 @@ export interface PropertyDossier {
     grb_footprint: number | null;
     grb_adjoining_bldgs: number | null;
     grb_footprint_to_parcel: number | null;
+    grb_facade_width_m?: number | null;
+    grb_parcel_width_m?: number | null;
+    grb_parcel_depth_m?: number | null;
+    grb_garden_orientation_deg?: number | null;
+    grb_garden_orientation?: string | null;
+    grb_garden_south_facing?: boolean | null;
+    grb_unbuilt_area_m2?: number | null;
+    gewestplan_zone?: string | null;
+    gewestplan_label?: string | null;
+    ovam_soil_status?: string | null;
+    ovam_soil_label?: string | null;
+    ovam_risico_inrichting?: boolean | null;
   };
   comparables?: {
     count: number;
@@ -672,4 +684,87 @@ export interface PropertyDossier {
 export interface ComparePropertiesResponse {
   properties: PropertyDossier[];
   count: number;
+}
+
+export interface AddressSearchHit {
+  id: number;
+  addr_key: string;
+  display_address: string;
+  street: string;
+  house_number: string;
+  postal_code: string;
+  neighbourhood: string | null;
+  unit_count: number;
+  lat: number;
+  lon: number;
+  has_listing_history: boolean;
+  last_property_id: string | null;
+  last_asking_eur: number | null;
+  last_listed_date: string | null;
+}
+
+export interface AddressProfile {
+  id: number;
+  addr_key: string;
+  display_address: string;
+  street: string;
+  house_number: string;
+  postal_code: string;
+  neighbourhood: string | null;
+  unit_count: number;
+  lat: number;
+  lon: number;
+  cadastral: {
+    source: string;
+    parcel_area_m2: number | null;
+    building_footprint_m2: number | null;
+    unbuilt_area_m2: number | null;
+    adjoining_buildings: number | null;
+    detachment: string | null;
+    facade_width_m: number | null;
+    parcel_width_m: number | null;
+    parcel_depth_m: number | null;
+    garden_orientation: string | null;
+    garden_south_facing: boolean | null;
+    estimated_livable_area_m2: number | null;
+    area_estimate_source: string;
+  };
+  legal_and_environment: {
+    mobiscore: number | null;
+    gewestplan_zone: string | null;
+    gewestplan_label: string | null;
+    ovam_soil_status: string;
+    ovam_risico_inrichting: boolean;
+    in_lez: boolean;
+    is_protected_monument: boolean;
+    is_heritage_inventory: boolean;
+  };
+  historical_listing: {
+    property_id: string;
+    last_listed_date: string | null;
+    last_asking_eur: number | null;
+    property_type: string | null;
+    livable_area: number | null;
+    bedrooms: number | null;
+    energy_label: string | null;
+    condition: string | null;
+    year_built: number | null;
+  } | null;
+  prefill: {
+    property_type: string;
+    neighbourhood: string;
+    postal_code: string | null;
+    street: string | null;
+    house_number: string | null;
+    latitude: number;
+    longitude: number;
+    livable_area: number | null;
+    property_size: number | null;
+    number_of_bedrooms: number;
+    energy_label: string;
+    building_condition: string;
+    year_built: number | null;
+    has_garden: boolean;
+    has_terrace: boolean;
+  };
 }

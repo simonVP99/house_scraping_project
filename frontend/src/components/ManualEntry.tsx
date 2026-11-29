@@ -8,6 +8,7 @@ import { api } from "../services/api";
 import PredictionResultCard from "./PredictionResult";
 import FeatureForm from "./FeatureForm";
 import type { PredictionResult } from "../types/prediction";
+import type { AddressProfile, AddressSearchHit } from "../types/insights";
 
 interface FormValues {
   address: string;
@@ -150,9 +151,109 @@ export default function ManualEntry() {
   const [validationError, setValidationError] = useState<string | null>(null);
   const [geocodeStatus, setGeocodeStatus] = useState<"idle" | "loading" | "done" | "error">("idle");
   const [geocodeDisplay, setGeocodeDisplay] = useState<string | null>(null);
+  // Off-market Ghent Address Autocomplete state (Issue #30)
+  const [addrHits, setAddrHits] = useState<AddressSearchHit[]>([]);
+  const [addrOpen, setAddrOpen] = useState(false);
+  const [addrProfile, setAddrProfile] = useState<AddressProfile | null>(null);
+  const [profileLoading, setProfileLoading] = useState(false);
+  const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mutation = useFormPrediction();
   const { data: neighbourhoods } = useNeighbourhoods();
   const autoRanRef = useRef(false);
+
+  const normalizeNbhForSelect = (rawNbh: string | null | undefined): string => {
+    if (!rawNbh || !neighbourhoods) return "";
+    const clean = rawNbh.toLowerCase().replace(/[^a-z0-9]/g, "");
+    const match = neighbourhoods.find((n) => {
+      const a = n.name.toLowerCase().replace(/[^a-z0-9]/g, "");
+      const b = (n.display_name ?? n.name).toLowerCase().replace(/[^a-z0-9]/g, "");
+      return a === clean || b === clean || a.includes(clean) || clean.includes(a);
+    });
+    return match ? match.name : "";
+  };
+
+  const handleAddressQueryChange = (val: string) => {
+    setForm((prev) => ({ ...prev, address: val, latitude: "", longitude: "" }));
+    setGeocodeStatus("idle");
+    setGeocodeDisplay(null);
+    setAddrProfile(null);
+    setValidationError(null);
+    if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+    if (val.trim().length < 2) {
+      setAddrHits([]);
+      setAddrOpen(false);
+      return;
+    }
+    searchTimerRef.current = setTimeout(async () => {
+      try {
+        const res = await api.searchGhentAddresses(val.trim(), 8);
+        setAddrHits(res.results || []);
+        setAddrOpen((res.results || []).length > 0);
+      } catch {
+        setAddrHits([]);
+        setAddrOpen(false);
+      }
+    }, 140);
+  };
+
+  const handleSelectAddressHit = async (hit: AddressSearchHit) => {
+    setAddrOpen(false);
+    setAddrHits([]);
+    setProfileLoading(true);
+    setGeocodeStatus("loading");
+    try {
+      const profile = await api.getGhentAddressProfile(hit.id, true);
+      setAddrProfile(profile);
+      const pf = profile.prefill;
+      const mappedNbh = normalizeNbhForSelect(profile.neighbourhood) || form.neighbourhood;
+      const nextForm: FormValues = {
+        ...form,
+        address: profile.display_address,
+        street: profile.street,
+        house_number: profile.house_number,
+        postal_code: profile.postal_code,
+        city: "Gent",
+        latitude: String(profile.lat),
+        longitude: String(profile.lon),
+        neighbourhood: mappedNbh,
+        property_type: pf.property_type || form.property_type || "HOUSE",
+        livable_area: pf.livable_area != null ? String(Math.round(pf.livable_area)) : form.livable_area,
+        property_size: pf.property_size != null ? String(Math.round(pf.property_size)) : "",
+        number_of_bedrooms: String(pf.number_of_bedrooms ?? 3),
+        energy_label: pf.energy_label || "C",
+        building_condition: pf.building_condition || "GOOD",
+        year_built: pf.year_built != null ? String(pf.year_built) : form.year_built,
+        has_garden: Boolean(pf.has_garden),
+        has_terrace: Boolean(pf.has_terrace),
+        garden_surface:
+          pf.has_garden && profile.cadastral.unbuilt_area_m2 != null
+            ? String(Math.round(profile.cadastral.unbuilt_area_m2))
+            : "",
+        price: profile.historical_listing?.last_asking_eur
+          ? String(Math.round(profile.historical_listing.last_asking_eur))
+          : "",
+      };
+      setForm(nextForm);
+      setGeocodeStatus("done");
+      setGeocodeDisplay(profile.display_address);
+
+      // Trigger instant baseline Phase-7 valuation!
+      const payload = buildPayload(nextForm);
+      if (payload) {
+        syncShareParams(nextForm);
+        mutation.mutate(payload, {
+          onSuccess: (res) => {
+            setResult(res);
+            setBaselineResult(res);
+          },
+        });
+      }
+    } catch {
+      setGeocodeStatus("error");
+    } finally {
+      setProfileLoading(false);
+    }
+  };
 
   const set = <K extends keyof FormValues>(key: K, val: FormValues[K]) => {
     setForm((prev) => ({ ...prev, [key]: val }));
@@ -363,45 +464,155 @@ export default function ManualEntry() {
           ))}
         </div>
 
-        {/* Location: Address lookup OR direct Neighbourhood picker */}
+        {/* Location: Off-Market Ghent Address Autocomplete (Adressenregister + GRB) OR Neighbourhood */}
         <div className="grid grid-cols-1 md:grid-cols-[1fr_240px] gap-4">
-          <div>
+          <div className="relative">
             <label htmlFor="manual-address" className="block text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">
-              Exact Address (recommended for GRB & street pricing)
+              Any Ghent Address (136k official parcels · auto-prefills GRB &amp; values instantly)
             </label>
             <div className="flex gap-2">
               <Input
                 id="manual-address"
-                placeholder="e.g. Veldstraat 10, 9000 Gent"
+                placeholder="Start typing any Ghent street & number, e.g. Coupure 10 or Korenlei 1..."
                 value={form.address}
-                onChange={(e) => {
-                  setForm((prev) => ({
-                    ...prev,
-                    address: e.target.value,
-                    latitude: "",
-                    longitude: "",
-                  }));
-                  setGeocodeStatus("idle");
-                  setGeocodeDisplay(null);
-                  setValidationError(null);
+                autoComplete="off"
+                onChange={(e) => handleAddressQueryChange(e.target.value)}
+                onFocus={() => {
+                  if (addrHits.length > 0) setAddrOpen(true);
+                }}
+                onBlur={() => {
+                  setTimeout(() => setAddrOpen(false), 180);
                 }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
                     e.preventDefault();
-                    handleGeocode();
+                    if (addrOpen && addrHits.length > 0) {
+                      handleSelectAddressHit(addrHits[0]);
+                    } else {
+                      handleGeocode();
+                    }
+                  } else if (e.key === "Escape") {
+                    setAddrOpen(false);
                   }
                 }}
                 className="flex-1"
               />
-              <Button type="button" variant="outline" onClick={handleGeocode} disabled={geocodeStatus === "loading"}>
-                {geocodeStatus === "loading" ? "Looking up..." : "Look up"}
+              <Button
+                type="button"
+                variant="outline"
+                onClick={handleGeocode}
+                disabled={geocodeStatus === "loading" || profileLoading}
+              >
+                {profileLoading ? "Loading parcel..." : geocodeStatus === "loading" ? "Looking up..." : "Look up"}
               </Button>
             </div>
+            {addrOpen && addrHits.length > 0 && (
+              <ul
+                role="listbox"
+                className="absolute z-30 left-0 right-0 mt-1 max-h-64 overflow-auto rounded-lg border border-border bg-card shadow-lg divide-y divide-border/60"
+              >
+                {addrHits.map((hit) => (
+                  <li key={hit.id}>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        handleSelectAddressHit(hit);
+                      }}
+                      className="w-full text-left px-3 py-2 text-xs hover:bg-muted/70 flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <span className="font-medium text-foreground truncate">
+                        {hit.display_address}
+                        {hit.neighbourhood && (
+                          <span className="text-muted-foreground font-normal"> · {hit.neighbourhood}</span>
+                        )}
+                      </span>
+                      <span className="flex items-center gap-1.5 shrink-0">
+                        {hit.unit_count > 1 && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground">
+                            {hit.unit_count} units
+                          </span>
+                        )}
+                        {hit.has_listing_history && (
+                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-primary/10 text-primary">
+                            Past listing
+                          </span>
+                        )}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
             {geocodeStatus === "done" && geocodeDisplay && (
               <p className="mt-1.5 text-xs text-positive">
                 {geocodeDisplay}
                 {form.neighbourhood ? ` · ${form.neighbourhood.replace(/_/g, " ")}` : ""}
               </p>
+            )}
+            {addrProfile && (
+              <div className="mt-2 rounded-lg border border-primary/20 bg-primary/5 px-3 py-2 text-[11px] flex flex-wrap gap-x-4 gap-y-1 text-foreground">
+                {addrProfile.cadastral.parcel_area_m2 != null && (
+                  <span>
+                    <strong className="text-muted-foreground font-medium">GRB Parcel:</strong>{" "}
+                    {Math.round(addrProfile.cadastral.parcel_area_m2)} m²
+                  </span>
+                )}
+                {addrProfile.cadastral.building_footprint_m2 != null && (
+                  <span>
+                    <strong className="text-muted-foreground font-medium">Footprint:</strong>{" "}
+                    {Math.round(addrProfile.cadastral.building_footprint_m2)} m²
+                    {addrProfile.cadastral.detachment ? ` (${addrProfile.cadastral.detachment.replace(/_/g, "-")})` : ""}
+                  </span>
+                )}
+                {addrProfile.cadastral.facade_width_m != null && (
+                  <span>
+                    <strong className="text-muted-foreground font-medium">Facade:</strong>{" "}
+                    {addrProfile.cadastral.facade_width_m.toFixed(1)} m
+                    {addrProfile.cadastral.parcel_depth_m != null
+                      ? ` × ${addrProfile.cadastral.parcel_depth_m.toFixed(1)} m depth`
+                      : ""}
+                  </span>
+                )}
+                {addrProfile.cadastral.garden_orientation && (
+                  <span>
+                    <strong className="text-muted-foreground font-medium">Rear Aspect:</strong>{" "}
+                    {addrProfile.cadastral.garden_orientation}
+                    {addrProfile.cadastral.garden_south_facing ? " (South)" : ""}
+                  </span>
+                )}
+                {addrProfile.legal_and_environment.mobiscore != null && (
+                  <span>
+                    <strong className="text-muted-foreground font-medium">Mobiscore:</strong>{" "}
+                    {addrProfile.legal_and_environment.mobiscore.toFixed(1)}/10
+                  </span>
+                )}
+                {addrProfile.legal_and_environment.gewestplan_zone && (
+                  <span>
+                    <strong className="text-muted-foreground font-medium">Zoning:</strong>{" "}
+                    {addrProfile.legal_and_environment.gewestplan_zone.replace(/_/g, " ")}
+                  </span>
+                )}
+                {addrProfile.legal_and_environment.ovam_soil_status !== "no_record" && (
+                  <span
+                    className={
+                      addrProfile.legal_and_environment.ovam_soil_status === "remediation_required"
+                        ? "text-negative font-semibold"
+                        : "text-warning font-semibold"
+                    }
+                  >
+                    OVAM: {addrProfile.legal_and_environment.ovam_soil_status.replace(/_/g, " ")}
+                  </span>
+                )}
+                {addrProfile.historical_listing && (
+                  <span className="text-primary font-medium">
+                    Last listed {addrProfile.historical_listing.last_listed_date ?? ""}
+                    {addrProfile.historical_listing.last_asking_eur
+                      ? ` at €${Math.round(addrProfile.historical_listing.last_asking_eur).toLocaleString()}`
+                      : ""}
+                  </span>
+                )}
+              </div>
             )}
           </div>
 

@@ -763,6 +763,65 @@ function DossierBody({
               {env.grb_parcel_area ? `${Math.round(env.grb_parcel_area)} m²` : "—"} /{" "}
               {env.grb_footprint ? `${Math.round(env.grb_footprint)} m²` : "—"}
             </dd>
+            {(env.grb_facade_width_m != null || env.grb_parcel_depth_m != null) && (
+              <>
+                <dt className="text-muted-foreground">Facade × Depth (GRB)</dt>
+                <dd className="text-right font-medium">
+                  {env.grb_facade_width_m != null ? `${env.grb_facade_width_m.toFixed(1)} m` : "—"} ×{" "}
+                  {env.grb_parcel_depth_m != null ? `${env.grb_parcel_depth_m.toFixed(1)} m` : "—"}
+                </dd>
+              </>
+            )}
+            {env.grb_garden_orientation && (
+              <>
+                <dt className="text-muted-foreground">Rear / Garden Aspect</dt>
+                <dd className="text-right font-medium">
+                  <span className={env.grb_garden_south_facing ? "text-positive font-semibold" : ""}>
+                    {env.grb_garden_orientation}
+                    {env.grb_garden_south_facing ? " (South-facing)" : ""}
+                  </span>
+                </dd>
+              </>
+            )}
+            {env.gewestplan_zone && (
+              <>
+                <dt className="text-muted-foreground">Gewestplan Zoning</dt>
+                <dd className="text-right font-medium truncate" title={env.gewestplan_label || env.gewestplan_zone}>
+                  {env.gewestplan_label || env.gewestplan_zone.replace(/_/g, " ")}
+                </dd>
+              </>
+            )}
+            {env.ovam_soil_status && (
+              <>
+                <dt className="text-muted-foreground">OVAM Soil Register</dt>
+                <dd className="text-right font-medium">
+                  <span
+                    title={env.ovam_soil_label || env.ovam_soil_status}
+                    className={
+                      env.ovam_soil_status === "remediation_required"
+                        ? "text-negative font-semibold"
+                        : env.ovam_soil_status === "investigation_needed"
+                          ? "text-warning font-semibold"
+                          : env.ovam_soil_status === "clean_tested"
+                            ? "text-positive font-semibold"
+                            : ""
+                    }
+                  >
+                    {env.ovam_soil_status === "no_record"
+                      ? "No record"
+                      : env.ovam_soil_status === "clean_tested"
+                        ? "Clean (tested)"
+                        : env.ovam_soil_status === "contamination_no_action"
+                          ? "Historical · no action"
+                          : env.ovam_soil_status === "investigation_needed"
+                            ? "Soil study needed"
+                            : env.ovam_soil_status === "remediation_required"
+                              ? "Remediation / study"
+                              : "Pending"}
+                  </span>
+                </dd>
+              </>
+            )}
             <dt className="text-muted-foreground">Heritage / Cambio / EV</dt>
             <dd className="text-right font-medium">
               {env.is_protected_monument

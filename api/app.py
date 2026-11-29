@@ -179,6 +179,45 @@ def create_app(loader=None, pred_service=None, listings_service=None):
     def today_deals():
         return jsonify({"properties": data_loader.get_today_deals()})
 
+    @app.route("/api/address/search")
+    def address_search():
+        """Fast (<10ms) off-market Ghent address autocomplete via SQLite FTS5 (Issue #30)."""
+        limited = _rate_limit("address_search", limit=90, window_sec=60.0)
+        if limited is not None:
+            return limited
+        q = (request.args.get("q") or "").strip()
+        if len(q) < 2:
+            return jsonify({"results": [], "query": q})
+        limit_raw = request.args.get("limit", "10")
+        limit = int(limit_raw) if limit_raw.isdigit() else 10
+        from api.address_index import get_address_index
+        idx = get_address_index()
+        if not idx.is_available:
+            return jsonify({"results": [], "query": q, "available": False}), 503
+        results = idx.search(q, limit=limit)
+        return jsonify({"results": results, "query": q, "count": len(results)})
+
+    @app.route("/api/address/profile")
+    def address_profile():
+        """Return off-market Ghent address parcel context + Manual Calculator prefill (Issue #30)."""
+        limited = _rate_limit("address_profile", limit=40, window_sec=60.0)
+        if limited is not None:
+            return limited
+        id_raw = request.args.get("id", "").strip()
+        key_raw = request.args.get("key", "").strip()
+        live_grb = request.args.get("live_grb", "true").lower() in ("1", "true", "yes")
+        addr_id = int(id_raw) if id_raw.isdigit() else None
+        if addr_id is None and not key_raw:
+            return jsonify({"error": "Provide ?id=<int> or ?key=<addr_key>"}), 400
+        from api.address_index import get_address_index
+        idx = get_address_index()
+        if not idx.is_available:
+            return jsonify({"error": "Address index unavailable"}), 503
+        profile = idx.get_profile(addr_id=addr_id, addr_key=key_raw or None, live_grb=live_grb)
+        if profile is None:
+            return jsonify({"error": "Address not found"}), 404
+        return jsonify(profile)
+
     @app.route("/api/geocode")
     def geocode():
         """Geocode an address using Nominatim, return lat/lon/postal/city/neighbourhood."""
