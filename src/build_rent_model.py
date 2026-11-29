@@ -48,6 +48,17 @@ RENT_CENSUS = os.path.join(BASE_DIR, "outputs", "rent_census.jsonl.gz")
 N_FOLDS = 5
 INTERVAL_LEVEL = 0.80
 RANDOM_STATE = 7
+# The ten official Ghent postcodes. Immoweb's city-wide `gent` search is NOT
+# exactly the municipality: it also surfaces neighbouring municipalities
+# (Zomergem 9930, Aalter 9880, Eeklo 9900, ...). Training a *Ghent* rental AVM
+# on those rows would price Gentbrugge against Zomergem, so they are excluded by
+# default. Set GHENT_RENT_INCLUDE_NEIGHBOURS=1 to model the wider rental market.
+GHENT_POSTAL_CODES = frozenset(
+    {"9000", "9030", "9031", "9032", "9040", "9041", "9042", "9050", "9051", "9052"}
+)
+EXCLUDE_NON_GHENT = os.environ.get("GHENT_RENT_INCLUDE_NEIGHBOURS", "0").strip() not in (
+    "1", "true", "yes"
+)
 # Same Ghent centre used by src/preprocessing.py, so dist_from_center is comparable.
 GHENT_CENTER_LAT = 51.053098573153505
 GHENT_CENTER_LON = 3.7265139580328865
@@ -95,6 +106,14 @@ _MONOTONE_DIRECTION = {
 
 def _monotone_vector() -> list[int]:
     return [_MONOTONE_DIRECTION.get(c, 0) for c in FEATURE_COLS]
+
+
+def _catboost_available() -> bool:
+    """True when CatBoost can actually be constructed (import + monotone support)."""
+    try:
+        return _make_catboost() is not None
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _make_catboost():
@@ -153,6 +172,10 @@ def _prepare(df: pd.DataFrame) -> pd.DataFrame:
     # type is a census card, not a modelled dwelling.
     if "property_type" in df.columns:
         df = df[df["property_type"].notna()].copy()
+
+    # Keep the model Ghent-specific (see GHENT_POSTAL_CODES).
+    if EXCLUDE_NON_GHENT and "postal_code" in df.columns:
+        df = df[df["postal_code"].astype(str).isin(GHENT_POSTAL_CODES)].copy()
     rent = pd.to_numeric(df["price"], errors="coerce")
 
     # Reject obvious non-rent prices (a sale price parked in the rent corpus).
@@ -288,7 +311,34 @@ def main() -> None:
     X = build_rent_features(df)
     fold = _fold_assign(len(df), N_FOLDS)
 
-    weights = (0.55, 0.45)
+    # ---- Blend weight selection ----------------------------------------
+    # A fixed 55/45 LGBM/CatBoost blend was badly wrong for this corpus. At ~439
+    # rows CatBoost over-fits hard (17.8% MdAPE, -13.3% bias on its own) and was
+    # dragging the blend to 13.9% while LGBM alone reached 11.0%. Rather than
+    # guess a weight, evaluate each candidate by out-of-fold MdAPE and keep the
+    # best; LGBM-only is a candidate, so CatBoost has to actually earn its place.
+    candidates: list[tuple[str, tuple[float, float]]] = [("lgbm_only", (1.0, 0.0))]
+    cat_ok = _catboost_available()
+    if cat_ok:
+        candidates += [
+            ("blend_85_15", (0.85, 0.15)),
+            ("blend_75_25", (0.75, 0.25)),
+            ("blend_65_35", (0.65, 0.35)),
+            ("blend_55_45", (0.55, 0.45)),
+        ]
+    best = None
+    for name, cand_w in candidates:
+        cand_pred, _ = _oof_predictions(X, y_log, fold, cand_w)
+        ok = np.isfinite(cand_pred)
+        mdape = float(
+            np.median(np.abs(np.exp(cand_pred[ok]) - np.exp(y_log[ok])) / np.exp(y_log[ok]))
+            * 100
+        )
+        print(f"  blend candidate {name:12s} OOF MdAPE {mdape:6.2f}%")
+        if best is None or mdape < best[2]:
+            best = (name, cand_w, mdape)
+    blend_name, weights, _ = best
+    print(f"  -> selected {blend_name} (weights {weights})\n")
     pred_log, fold_scores = _oof_predictions(X, y_log, fold, weights)
     good = np.isfinite(pred_log)
     if good.sum() < 30:
@@ -348,22 +398,25 @@ def main() -> None:
     # Final fit on all rows
     lgbm = _make_lgbm()
     lgbm.fit(X, y_log)
-    cat = _make_catboost()
-    cat_ok = False
-    if cat is not None:
-        try:
-            cat.fit(X, y_log)
-            cat_ok = True
-        except Exception:
-            cat = None
+    # Only fit/persist CatBoost when the selected blend actually uses it. Shipping
+    # a 45%-weighted CatBoost that lost the OOF comparison would silently undo the
+    # gain; `weights` alone is not enough because predict_blend still consults it.
+    cat = None
+    if weights[1] > 0:
+        cat = _make_catboost()
+        if cat is not None:
+            try:
+                cat.fit(X, y_log)
+            except Exception:
+                cat = None
 
     bundle = RentModelBundle(
         lgbm_model=lgbm,
-        cat_model=cat if cat_ok else None,
+        cat_model=cat,
         feature_cols=FEATURE_COLS,
         conformal_halfwidth_log=halfwidth,
         interval_level=INTERVAL_LEVEL,
-        weights=weights if cat_ok else (1.0, 0.0),
+        weights=weights if cat is not None else (1.0, 0.0),
         log_bias_offset=log_bias_offset,
         metrics={},
     )
@@ -378,6 +431,8 @@ def main() -> None:
         "n_raw_rows": int(len(raw)),
         "n_modelled": int(len(df)),
         "n_kots_excluded": int(n_kots),
+        "blend_selected": blend_name,
+        "blend_weights": list(weights),
         "n_oof": int(oof["n"]),
         "folds": N_FOLDS,
         "interval_level": INTERVAL_LEVEL,

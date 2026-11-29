@@ -256,6 +256,16 @@ def test_trained_rent_bundle_meets_realistic_target():
         assert abs(oof["bias_pct"]) < 5.0
         assert m["meets_target"] is True
 
+    # Blending must be evidence-based. CatBoost over-fits badly on a corpus this
+    # small, so a hardcoded 55/45 blend cost ~3pp of MdAPE; the builder now picks
+    # the blend by OOF MdAPE and records which one won. Whatever it picked must
+    # match the weights actually persisted in the bundle.
+    assert "blend_selected" in m and "blend_weights" in m
+    assert list(bundle.weights) == list(m["blend_weights"])
+    if m["blend_selected"] == "lgbm_only":
+        assert bundle.cat_model is None, "LGBM-only was selected but CatBoost is served"
+        assert list(bundle.weights) == [1.0, 0.0]
+
     # Served output must stay sane in both regimes.
     out = bundle.predict_one({
         "property_type": "APARTMENT", "livable_area": 85, "number_of_bedrooms": 2,
