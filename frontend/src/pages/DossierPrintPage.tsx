@@ -172,6 +172,39 @@ export default function DossierPrintPage() {
         </div>
       </section>
 
+      {/* Statbel Asking-to-Sold Closing Calibration Banner (Issue #31) */}
+      {dossier.closing_calibration && (
+        <section className="mt-3 rounded-lg border border-border bg-muted/20 px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-3 print-avoid-break">
+          <div>
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground mr-2">
+              Est. Closing Value (Statbel Deeds):
+            </span>
+            <span className="font-bold tabular-nums">
+              {formatEur(dossier.closing_calibration.estimated_closing_price_eur)}
+            </span>
+            <span className="text-muted-foreground ml-1">
+              (−{dossier.closing_calibration.expected_closing_discount_pct.toFixed(1)}% vs fair asking)
+            </span>
+          </div>
+          <div>
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground mr-2">
+              Suggested Bid Band:
+            </span>
+            <span className="font-bold text-positive tabular-nums">
+              {formatEur(dossier.closing_calibration.bid_range_low_eur)} –{" "}
+              {formatEur(dossier.closing_calibration.bid_range_high_eur)}
+            </span>
+          </div>
+          {dossier.closing_calibration.sector_deed_benchmark && (
+            <div className="text-[11px] text-muted-foreground tabular-nums">
+              Sector {dossier.closing_calibration.sector_deed_benchmark.sector} P50:{" "}
+              <strong>{formatEur(dossier.closing_calibration.sector_deed_benchmark.deed_p50_latest_eur)}</strong>{" "}
+              ({dossier.closing_calibration.sector_deed_benchmark.deed_transactions} deeds)
+            </div>
+          )}
+        </section>
+      )}
+
       {/* Market Clearing / Urgency + JEPA Photo Honesty */}
       <section className="mt-4 grid grid-cols-2 gap-3 print-avoid-break">
         <div className="rounded-lg border border-border p-3.5 text-xs space-y-1.5">

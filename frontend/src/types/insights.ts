@@ -341,7 +341,44 @@ export interface DealItem {
   urgency_tier?: "move_fast" | "normal_pace" | "negotiation_room" | string | null;
   urgency_label?: string | null;
   estimated_clearing_window?: string | null;
+  // Issue #31 — Statbel asking-to-sold closing estimate & bid range
+  estimated_closing_price_eur?: number | null;
+  expected_closing_discount_pct?: number | null;
+  bid_range_low_eur?: number | null;
+  bid_range_high_eur?: number | null;
   source: "live" | "corpus_recent" | string;
+}
+
+export interface ClosingCalibration {
+  estimated_closing_price_eur: number;
+  expected_closing_discount_pct: number;
+  expected_discount_vs_asking_pct: number | null;
+  bid_range_low_eur: number;
+  bid_range_high_eur: number;
+  bid_guidance: string;
+  components: {
+    base_segment_discount_pct: number;
+    epc_adjustment_pct: number;
+    dom_relist_adjustment_pct: number;
+  };
+  sector_deed_benchmark: {
+    sector: string;
+    property_type: string;
+    deed_years: string;
+    deed_transactions: number;
+    deed_p25_latest_eur: number;
+    deed_p50_latest_eur: number;
+    deed_p75_latest_eur: number;
+    deed_p10_latest_eur?: number | null;
+    deed_p90_latest_eur?: number | null;
+    indexed_to_period: string;
+  } | null;
+  city_deed_benchmark: {
+    period: string;
+    p25_eur: number;
+    p50_eur: number;
+    p75_eur: number;
+  } | null;
 }
 
 export interface ClearingSignal {
@@ -522,6 +559,7 @@ export interface PropertyDossier {
   };
   caveats?: DataCaveat[];
   clearing?: ClearingSignal | null;
+  closing_calibration?: ClosingCalibration | null;
   regime: {
     code: string;
     label: string;

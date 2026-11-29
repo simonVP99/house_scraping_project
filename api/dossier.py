@@ -436,6 +436,23 @@ class PropertyDossierService:
         except Exception:
             clearing_signal = None
 
+        # Issue #31 — Post-hoc Statbel Asking-to-Sold Closing Calibration & Bid Range
+        closing_cal = None
+        try:
+            from api.closing_calibration import get_closing_calibration_service
+            closing_cal = get_closing_calibration_service().estimate_closing(
+                fair_asking_eur=pred_mm,
+                asking_price_eur=asking_eur,
+                property_type=ptype,
+                energy_label=_clean(_pick("energy_label")),
+                dom_days=dom_est if "dom_est" in locals() else _clean_int(oof.get("listing_duration_days")),
+                statbel_sector=_clean(oof.get("statbel_sector")),
+                had_price_cut=bool(_clean_bool(oof.get("had_price_cut")) or False),
+                is_relisted=bool(parcel_timeline and parcel_timeline.get("is_relisted")),
+            )
+        except Exception:
+            closing_cal = None
+
         # Parking summary
         p_in = _clean_int(_pick("parking_indoor", "indoor_parking_count"))
         p_out = _clean_int(_pick("parking_outdoor", "outdoor_parking_count"))
@@ -490,6 +507,7 @@ class PropertyDossierService:
             },
             "caveats": caveats,
             "clearing": clearing_signal,
+            "closing_calibration": closing_cal,
             "regime": regime_info,
             "availability": {
                 "status": avail_status,

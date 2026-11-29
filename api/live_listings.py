@@ -966,6 +966,57 @@ class LiveListingsService:
             df["urgency_label"] = None
             df["estimated_clearing_window"] = None
 
+        # Issue #31 — Post-hoc Statbel Asking-to-Sold Closing Calibration (fair asking -> expected closing & bid band)
+        try:
+            from api.closing_calibration import get_closing_calibration_service
+            cal_svc = get_closing_calibration_service()
+            if cal_svc.is_available:
+                closing_est_list: list[int | None] = []
+                closing_disc_list: list[float | None] = []
+                bid_low_list: list[int | None] = []
+                bid_high_list: list[int | None] = []
+                pred_vals = pd.to_numeric(df["predicted_price"], errors="coerce").to_numpy()
+                ask_vals = pd.to_numeric(df["asking_price"], errors="coerce").to_numpy()
+                ptype_vals = df["property_type"].astype(str).tolist()
+                epc_vals = df["energy_label"].tolist() if "energy_label" in df.columns else [None] * len(df)
+                cut_vals = df["had_price_cut"].tolist() if "had_price_cut" in df.columns else [False] * len(df)
+                for p_v, a_v, pt_v, epc_v, dom_v, cut_v, rel_v in zip(
+                    pred_vals, ask_vals, ptype_vals, epc_vals, dom_days_list, cut_vals, is_relisted_list
+                ):
+                    est = cal_svc.estimate_closing(
+                        fair_asking_eur=None if (isinstance(p_v, float) and math.isnan(p_v)) else float(p_v),
+                        asking_price_eur=None if (isinstance(a_v, float) and math.isnan(a_v)) else float(a_v),
+                        property_type=pt_v,
+                        energy_label=None if (isinstance(epc_v, float) and math.isnan(epc_v)) else epc_v,
+                        dom_days=dom_v,
+                        had_price_cut=bool(cut_v) if cut_v is not None else False,
+                        is_relisted=bool(rel_v),
+                    )
+                    if est:
+                        closing_est_list.append(est["estimated_closing_price_eur"])
+                        closing_disc_list.append(est["expected_closing_discount_pct"])
+                        bid_low_list.append(est["bid_range_low_eur"])
+                        bid_high_list.append(est["bid_range_high_eur"])
+                    else:
+                        closing_est_list.append(None)
+                        closing_disc_list.append(None)
+                        bid_low_list.append(None)
+                        bid_high_list.append(None)
+                df["estimated_closing_price_eur"] = closing_est_list
+                df["expected_closing_discount_pct"] = closing_disc_list
+                df["bid_range_low_eur"] = bid_low_list
+                df["bid_range_high_eur"] = bid_high_list
+            else:
+                df["estimated_closing_price_eur"] = None
+                df["expected_closing_discount_pct"] = None
+                df["bid_range_low_eur"] = None
+                df["bid_range_high_eur"] = None
+        except Exception:
+            df["estimated_closing_price_eur"] = None
+            df["expected_closing_discount_pct"] = None
+            df["bid_range_low_eur"] = None
+            df["bid_range_high_eur"] = None
+
         # Apply user filters
         def _norm(s):
             return str(s).lower().replace("_", " ").replace("-", " ").replace("–", " ").strip()

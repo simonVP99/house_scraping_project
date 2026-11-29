@@ -214,6 +214,46 @@ export default function PredictionResultCard({
           </div>
         </div>
 
+        {/* Issue #31: Statbel Asking-to-Sold Closing Estimate & Bid Strategy strip */}
+        {prediction.closing_calibration && (
+          <div className="mt-4 pt-3.5 border-t border-border/70 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+            <div className="rounded-lg bg-muted/40 border border-border/70 px-3 py-2">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                Est. Closing Value (Statbel)
+              </div>
+              <div className="text-base font-bold tabular-nums text-foreground mt-0.5">
+                {formatEur(prediction.closing_calibration.estimated_closing_price_eur)}
+                <span className="text-[11px] font-medium text-muted-foreground ml-1.5">
+                  (−{prediction.closing_calibration.expected_closing_discount_pct.toFixed(1)}% vs fair ask)
+                </span>
+              </div>
+            </div>
+            <div className="rounded-lg bg-positive/5 border border-positive/25 px-3 py-2">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-positive">
+                Suggested Buyer Bid Range
+              </div>
+              <div className="text-base font-bold tabular-nums text-positive mt-0.5">
+                {formatEur(prediction.closing_calibration.bid_range_low_eur)} –{" "}
+                {formatEur(prediction.closing_calibration.bid_range_high_eur)}
+              </div>
+            </div>
+            <div className="rounded-lg bg-muted/40 border border-border/70 px-3 py-2">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                {prediction.closing_calibration.sector_deed_benchmark
+                  ? `Statbel Sector Deeds (${prediction.closing_calibration.sector_deed_benchmark.deed_transactions} deeds)`
+                  : `Statbel Gent Deeds (${prediction.closing_calibration.city_deed_benchmark?.period ?? "2026"})`}
+              </div>
+              <div className="text-sm font-semibold tabular-nums text-foreground mt-0.5">
+                {prediction.closing_calibration.sector_deed_benchmark
+                  ? `P50 ${formatEur(prediction.closing_calibration.sector_deed_benchmark.deed_p50_latest_eur)} (IQR ${formatEur(prediction.closing_calibration.sector_deed_benchmark.deed_p25_latest_eur)}–${formatEur(prediction.closing_calibration.sector_deed_benchmark.deed_p75_latest_eur)})`
+                  : prediction.closing_calibration.city_deed_benchmark
+                    ? `P50 ${formatEur(prediction.closing_calibration.city_deed_benchmark.p50_eur)}`
+                    : "—"}
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Listing Photo Strip when photos were analyzed */}
         {property.photo_urls && property.photo_urls.length > 0 && (
           <div className="mt-5 pt-4 border-t border-border/70 space-y-2">

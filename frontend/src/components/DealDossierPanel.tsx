@@ -341,6 +341,34 @@ function DossierBody({
             <dd className="text-right font-semibold text-primary">
               {v.predicted_mm_eur ? formatEur(v.predicted_mm_eur) : "—"}
             </dd>
+            {dossier.closing_calibration && (
+              <>
+                <dt className="text-muted-foreground">Est. Closing Value (Statbel)</dt>
+                <dd className="text-right font-semibold text-foreground">
+                  {formatEur(dossier.closing_calibration.estimated_closing_price_eur)}
+                  <span className="text-[10px] text-muted-foreground font-normal ml-1">
+                    (−{dossier.closing_calibration.expected_closing_discount_pct.toFixed(1)}%)
+                  </span>
+                </dd>
+                <dt className="text-muted-foreground">Suggested Bid Band</dt>
+                <dd className="text-right font-medium text-positive">
+                  {formatEurCompact(dossier.closing_calibration.bid_range_low_eur)} –{" "}
+                  {formatEurCompact(dossier.closing_calibration.bid_range_high_eur)}
+                </dd>
+              </>
+            )}
+            {dossier.closing_calibration?.sector_deed_benchmark && (
+              <>
+                <dt className="text-muted-foreground">Statbel Sector Deeds P50</dt>
+                <dd
+                  className="text-right font-medium text-muted-foreground"
+                  title={`Statbel NIS9 sector ${dossier.closing_calibration.sector_deed_benchmark.sector} (${dossier.closing_calibration.sector_deed_benchmark.deed_transactions} deeds ${dossier.closing_calibration.sector_deed_benchmark.deed_years}, indexed to ${dossier.closing_calibration.sector_deed_benchmark.indexed_to_period})`}
+                >
+                  {formatEurCompact(dossier.closing_calibration.sector_deed_benchmark.deed_p50_latest_eur)}{" "}
+                  (n={dossier.closing_calibration.sector_deed_benchmark.deed_transactions})
+                </dd>
+              </>
+            )}
             <dt className="text-muted-foreground">Fair (Specs+Text only)</dt>
             <dd className="text-right font-medium text-muted-foreground">
               {v.predicted_tt_eur ? formatEur(v.predicted_tt_eur) : "—"}

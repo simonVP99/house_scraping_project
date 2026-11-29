@@ -535,7 +535,24 @@ def create_app(loader=None, pred_service=None, listings_service=None):
                 "error": "No market insights artifact found. Run: "
                          "PYTHONPATH=src .venv-api/bin/python -u src/build_market_insights.py",
             }), 404
+        # Attach Issue #31 Statbel asking-vs-deed calibration report when built
+        try:
+            from api.closing_calibration import get_closing_calibration_service
+            audit = get_closing_calibration_service().get_audit_report()
+            if audit is not None:
+                data = {**data, "statbel_closing_audit": audit}
+        except Exception:
+            pass
         return jsonify(data)
+
+    @app.route("/api/calibration/statbel")
+    def statbel_closing_calibration():
+        """Issue #31: Official Statbel Gent NIS5 (2010-2026 Q2) + NIS9 sector deed calibration report."""
+        from api.closing_calibration import get_closing_calibration_service
+        audit = get_closing_calibration_service().get_audit_report()
+        if audit is None:
+            return jsonify({"error": "Closing calibration artifact not built yet."}), 404
+        return jsonify(audit)
 
     @app.route("/api/affordability", methods=["POST"])
     def affordability():

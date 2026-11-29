@@ -838,6 +838,29 @@ class PredictionService:
             except Exception:
                 timeline_summary = None
 
+        # Attach Issue #31 post-hoc Statbel Asking-to-Sold Closing Calibration
+        closing_cal = None
+        try:
+            from api.closing_calibration import get_closing_calibration_service
+            sector_val = None
+            if "statbel_sector" in feat_df.columns and pd.notna(feat_df["statbel_sector"].iloc[0]):
+                cand_sec = str(feat_df["statbel_sector"].iloc[0]).strip()
+                if cand_sec and cand_sec.lower() not in ("unknown", "nan", "none"):
+                    sector_val = cand_sec
+            elif isinstance(clean_row.get("statbel_sector"), str):
+                sector_val = clean_row.get("statbel_sector")
+            closing_cal = get_closing_calibration_service().estimate_closing(
+                fair_asking_eur=predicted_eur,
+                asking_price_eur=asking_price,
+                property_type=clean_row.get("property_type"),
+                energy_label=clean_row.get("energy_label"),
+                dom_days=timeline_summary.get("timeline_span_days") if isinstance(timeline_summary, dict) else None,
+                statbel_sector=sector_val,
+                is_relisted=bool(timeline_summary and timeline_summary.get("is_relisted")),
+            )
+        except Exception:
+            closing_cal = None
+
         result = {
             "property": {
                 "property_id": clean_row.get("property_id"),
@@ -884,6 +907,7 @@ class PredictionService:
                 "used_e5": used_e5,
                 "ensemble": ensemble_breakdown,
                 "narrative": narrative,
+                "closing_calibration": closing_cal,
                 "model_version": self.bundle.metadata.get("model_version", "phase7-lean5"),
             },
             "environment": environment_snapshot,

@@ -217,6 +217,35 @@ export interface PredictionResult {
     used_e5?: boolean;
     ensemble?: EnsembleBreakdown | null;
     narrative?: ValuationNarrative | null;
+    // Issue #31 — Post-hoc Statbel Asking-to-Sold Closing Calibration
+    closing_calibration?: {
+      estimated_closing_price_eur: number;
+      expected_closing_discount_pct: number;
+      expected_discount_vs_asking_pct: number | null;
+      bid_range_low_eur: number;
+      bid_range_high_eur: number;
+      bid_guidance: string;
+      components: {
+        base_segment_discount_pct: number;
+        epc_adjustment_pct: number;
+        dom_relist_adjustment_pct: number;
+      };
+      sector_deed_benchmark: {
+        sector: string;
+        deed_years: string;
+        deed_transactions: number;
+        deed_p25_latest_eur: number;
+        deed_p50_latest_eur: number;
+        deed_p75_latest_eur: number;
+        indexed_to_period: string;
+      } | null;
+      city_deed_benchmark: {
+        period: string;
+        p25_eur: number;
+        p50_eur: number;
+        p75_eur: number;
+      } | null;
+    } | null;
     model_version?: string;
   };
   environment?: EnvironmentSnapshot | null;
