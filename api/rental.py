@@ -103,7 +103,16 @@ class RentalService:
         try:
             from rental_model import compute_yield, is_apartment
 
-            base = self._bundle.predict_frame(df)
+            # The deal frame uses its own column names; map them onto the rental
+            # model's contract. Without this the beds signal was silently lost
+            # and every apartment was scored as an un-bedroom'd 140 m2 unit.
+            rent_input = df.copy()
+            if "number_of_bedrooms" not in rent_input.columns and "bedrooms" in rent_input.columns:
+                rent_input["number_of_bedrooms"] = rent_input["bedrooms"]
+            if "price" not in rent_input.columns and "asking_price" in rent_input.columns:
+                rent_input["price"] = rent_input["asking_price"]
+
+            base = self._bundle.predict_frame(rent_input)
             out = pd.DataFrame(index=df.index)
             out["estimated_rent_eur"] = base["estimated_rent_eur"]
             out["rent_low_eur"] = base["rent_low_eur"]

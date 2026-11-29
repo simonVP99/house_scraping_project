@@ -189,6 +189,40 @@ def test_rental_service_returns_none_when_bundle_absent(tmp_path, monkeypatch):
 # Trained artifact
 # ---------------------------------------------------------------------------
 
+def test_served_rent_is_monotone_in_floor_area():
+    """Regression: an unconstrained build produced rent that FELL with area.
+
+    With ~345 listings the trees fit noise and a 426 m2 house predicted
+    EUR1,068 while an 180 m2 house predicted EUR1,528, which is economically
+    impossible. Monotone constraints must keep the served curve sane.
+    """
+    if not BUNDLE_EXISTS:
+        pytest.skip("rent_bundle.joblib not built yet")
+    bundle = RentModelBundle.load(DEFAULT_BUNDLE_PATH)
+
+    def rent(area: float, ptype: str) -> int:
+        row = {
+            "property_type": ptype, "livable_area": area,
+            "number_of_bedrooms": max(1, int(area // 45)),
+            "dist_from_center": 2.0, "energy_label": "B",
+            "building_condition": "GOOD", "age": 30,
+        }
+        if ptype == "HOUSE":
+            row["property_size"] = area * 3
+        return bundle.predict_one(row)["estimated_rent_eur"]
+
+    for ptype in ("APARTMENT", "HOUSE"):
+        areas = [40, 60, 85, 120, 180, 250, 350, 450]
+        rents = [rent(a, ptype) for a in areas]
+        for a0, a1, r0, r1 in zip(areas, areas[1:], rents, rents[1:]):
+            assert r1 >= r0 - 1, (
+                f"{ptype} rent fell from EUR{r0} at {a0}m2 to EUR{r1} at {a1}m2"
+            )
+
+    # A large family house must not be predicted below a small flat.
+    assert rent(400, "HOUSE") > rent(45, "APARTMENT")
+
+
 def test_trained_rent_bundle_meets_realistic_target():
     if not BUNDLE_EXISTS or not os.path.exists(DEFAULT_METRICS_PATH):
         pytest.skip("rent_bundle.joblib not built yet")

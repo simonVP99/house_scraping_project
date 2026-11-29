@@ -372,6 +372,7 @@ class RentModelBundle:
         interval_level: float = 0.80,
         metrics: dict[str, Any] | None = None,
         weights: tuple[float, float] = (0.5, 0.5),
+        log_bias_offset: float = 0.0,
     ) -> None:
         self.lgbm_model = lgbm_model
         self.cat_model = cat_model
@@ -380,6 +381,11 @@ class RentModelBundle:
         self.interval_level = float(interval_level)
         self.metrics = metrics or {}
         self.weights = tuple(weights)
+        # Median log-residual correction. The Huber objective under-predicts
+        # expensive rentals, so an uncalibrated head ran ~-6.5% biased overall
+        # and ~-11% on houses. Applied in log space so it is a multiplicative
+        # shift that leaves relative error structure intact.
+        self.log_bias_offset = float(log_bias_offset)
 
     @property
     def is_available(self) -> bool:
@@ -399,7 +405,8 @@ class RentModelBundle:
         if not parts:
             raise RuntimeError("rent bundle has no model")
         wsum = sum(wts) or 1.0
-        return sum(p * (w / wsum) for p, w in zip(parts, wts))
+        blended = sum(p * (w / wsum) for p, w in zip(parts, wts))
+        return blended + self.log_bias_offset
 
     def predict_frame(self, df: pd.DataFrame) -> pd.DataFrame:
         X = build_rent_features(df)
@@ -437,6 +444,7 @@ class RentModelBundle:
             "conformal_halfwidth_log": self.conformal_halfwidth_log,
             "interval_level": self.interval_level,
             "weights": tuple(self.weights),
+            "log_bias_offset": self.log_bias_offset,
             "metrics": self.metrics,
         }
         tmp = path + ".tmp"
@@ -464,6 +472,7 @@ class RentModelBundle:
             interval_level=obj.get("interval_level", 0.80),
             metrics=obj.get("metrics"),
             weights=tuple(obj.get("weights", (0.5, 0.5))),
+            log_bias_offset=obj.get("log_bias_offset", 0.0),
         )
 
 

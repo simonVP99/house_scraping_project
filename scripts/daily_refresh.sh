@@ -147,6 +147,19 @@ else
   echo "  tail_experts.joblib is current (OOF corpus unchanged)."
 fi
 
+# Rebuild the rental AVM when the for-rent corpus has grown. It is a small artifact
+# (~200 KB) and is skipped entirely until a rental scrape exists.
+RENT_BUNDLE="$PROJECT_DIR/outputs/models/production/rent_bundle.joblib"
+RENT_SRC="$PROJECT_DIR/outputs/rent_data_full.parquet"
+if [[ -f "$RENT_SRC" ]]; then
+  if [[ ! -f "$RENT_BUNDLE" ]] || [[ "$RENT_SRC" -nt "$RENT_BUNDLE" ]]; then
+    PYTHONPATH="$PROJECT_DIR:$PROJECT_DIR/src" "$PROJECT_DIR/.venv-api/bin/python" -u src/build_rent_model.py \
+      || echo "  WARNING: rental AVM rebuild failed; keeping previous bundle."
+  else
+    echo "  rent_bundle.joblib is current (rental corpus unchanged)."
+  fi
+fi
+
 echo "[3/4] Notifying local API (if up at $API_URL)..."
 if curl -sf "${API_URL}/api/health" >/dev/null 2>&1; then
   curl -sf -X POST "${API_URL}/api/listings/refresh" && echo ""
